@@ -45,7 +45,15 @@ def Fetch(
     *,
     engine: EngineId | None = None,
     fallback: list[EngineId] | None = None,
-) -> CurlCffiProxy | WreqProxy | CloudscraperProxy | SeleniumBaseProxy | ScraplingProxy | FallbackClient | Any:
+) -> (
+    CurlCffiProxy
+    | WreqProxy
+    | CloudscraperProxy
+    | SeleniumBaseProxy
+    | ScraplingProxy
+    | FallbackClient
+    | Any
+):
     """Create a stealth fetch handle.
 
     - ``Fetch()`` — auto-stealth fallback chain (curl_cffi → wreq →
@@ -58,38 +66,57 @@ def Fetch(
     """
     if engine is not None and fallback is not None:
         raise FetchConfigError("pass engine= or fallback=, not both")
+    if isinstance(fallback, bool):
+        raise FetchConfigError(
+            "call Fetch() for the default fallback or pass fallback=[...]"
+        )
 
     # --- Bound engine mode ---
     if engine == "curl_cffi":
-        proxy = CurlCffiProxy()
+        try:
+            proxy = CurlCffiProxy()
+        except ImportError as exc:
+            raise EngineUnavailable("curl_cffi", "see README.md for install") from exc
         apply_fetch_doc(proxy, engine)
         if not proxy.installed():
             raise EngineUnavailable("curl_cffi", "see README.md for install")
         return proxy
 
     if engine == "wreq":
-        proxy = WreqProxy()
+        try:
+            proxy = WreqProxy()
+        except ImportError as exc:
+            raise EngineUnavailable("wreq", "see README.md for install") from exc
         apply_fetch_doc(proxy, engine)
         if not proxy.installed():
             raise EngineUnavailable("wreq", "see README.md for install")
         return proxy
 
     if engine == "cloudscraper":
-        proxy = CloudscraperProxy()
+        try:
+            proxy = CloudscraperProxy()
+        except ImportError as exc:
+            raise EngineUnavailable("cloudscraper", "see README.md for install") from exc
         apply_fetch_doc(proxy, engine)
         if not proxy.installed():
             raise EngineUnavailable("cloudscraper", "see README.md for install")
         return proxy
 
     if engine == "seleniumbase":
-        proxy = SeleniumBaseProxy()
+        try:
+            proxy = SeleniumBaseProxy()
+        except ImportError as exc:
+            raise EngineUnavailable("seleniumbase", "see README.md for install") from exc
         apply_fetch_doc(proxy, engine)
         if not proxy.installed():
             raise EngineUnavailable("seleniumbase", "see README.md for install")
         return proxy
 
     if engine == "scrapling":
-        proxy = ScraplingProxy()
+        try:
+            proxy = ScraplingProxy()
+        except ImportError as exc:
+            raise EngineUnavailable("scrapling", "see README.md for install") from exc
         apply_fetch_doc(proxy, engine)
         if not proxy.installed():
             raise EngineUnavailable("scrapling", "see README.md for install")
