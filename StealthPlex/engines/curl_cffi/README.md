@@ -85,4 +85,6 @@ ws = fetch.WebSocket("wss://example.com/socket")
 
 ## 3. Fallback Client Integration
 
-In the fallback escalation chain (`Fetch(fallback=True)`), `curl_cffi` is the second engine tried if `wreq` fails. It maintains cookie consistency across transitions and impersonates a Chrome browser.
+In the default `Fetch()` fallback chain, `curl_cffi` is the first engine tried.
+It maintains cookie consistency across transitions and impersonates a Chrome
+browser.
