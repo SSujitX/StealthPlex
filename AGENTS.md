@@ -27,7 +27,8 @@
 | seleniumbase | `seleniumbase` | `seleniumbase` | L4 | https://github.com/seleniumbase/SeleniumBase |
 
 - Core install has no engines; `Fetch(engine=...)` needs the matching extra
-- `DEFAULT_FALLBACK`: L1→L4 order above (installed only)
+- `DEFAULT_FALLBACK`: curl_cffi→wreq→cloudscraper→scrapling→seleniumbase
+  (installed only)
 
 ## User API (two paths only)
 
@@ -47,8 +48,8 @@ fetch = Fetch(engine="cloudscraper")
 scraper = fetch.create_scraper(browser="chrome")
 scraper.get(url)
 
-# Multi-engine: StealthPlex Response + fallback chain
-fetch = Fetch(fallback=True)
+# Multi-engine: StealthPlex Response + default fallback chain
+fetch = Fetch()
 resp = fetch.get(url)                  # StealthPlex.response.Response
 ```
 
@@ -58,7 +59,8 @@ resp = fetch.get(url)                  # StealthPlex.response.Response
 | wreq 1:1 + IDE hints | `Fetch(engine="wreq")` |
 | cloudscraper 1:1 + IDE hints | `Fetch(engine="cloudscraper")` |
 | seleniumbase 1:1 + IDE hints | `Fetch(engine="seleniumbase")` |
-| Try next engine when blocked | `Fetch(fallback=True)` → StealthPlex `Response` |
+| Try next engine when blocked | `Fetch()` → StealthPlex `Response` |
+| Custom fallback order | `Fetch(fallback=["wreq", "curl_cffi"])` |
 
 ## Engine handles
 
@@ -72,7 +74,8 @@ resp = fetch.get(url)                  # StealthPlex.response.Response
 
 - IDE: per-engine `proxy.pyi`; runtime `apply_fetch_doc()` for hover on assigned `fetch`
 - `Fetch(engine=...)` and `Fetch(fallback=...)` mutually exclusive
-- `fallback=True`: `DEFAULT_FALLBACK`, skip uninstalled
+- `Fetch()`: `DEFAULT_FALLBACK`, skip uninstalled
+- `fallback=[...]`: custom engine order only
 - Never auto `pip install` extras
 
 ## Layout (no `src/` — package at repo root)
