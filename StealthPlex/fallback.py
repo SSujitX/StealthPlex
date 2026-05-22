@@ -3,15 +3,22 @@ from __future__ import annotations
 from StealthPlex.response import Response
 from StealthPlex.types import DEFAULT_FALLBACK, EngineId
 
-_BLOCKED = frozenset({307, 401, 403, 429, 503})
+_BLOCKED = frozenset({401, 403, 429, 503})
 
 _BLOCKED_BODY = (
-    "cloudflare",
     "cf-browser-verification",
-    "challenge",
+    "cloudflare challenge",
+    "cloudflare ray id",
+    "just a moment",
+    "attention required",
     "access denied",
-    "sign in",
-    "sign_in",
+    "verify you are human",
+)
+
+_BLOCKED_URL = (
+    "/cdn-cgi/challenge-platform/",
+    "__cf_chl",
+    "error_code=403",
 )
 
 
@@ -21,7 +28,7 @@ def should_escalate(response: Response) -> bool:
         return True
     body = response.text.lower()
     url = response.url.lower()
-    if any(p in url for p in ("/sign_in", "/login", "error_code=403")):
+    if any(p in url for p in _BLOCKED_URL):
         return True
     return any(m in body for m in _BLOCKED_BODY)
 
