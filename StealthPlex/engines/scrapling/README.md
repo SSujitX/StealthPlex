@@ -114,4 +114,8 @@ spider.start()
 
 ## 3. Fallback Client Integration
 
-In the fallback chain (`Fetch(fallback=True)`), `scrapling` is the fourth engine tried. If simple requests, TLS impersonation, and script-based bypasses fail, StealthPlex escalates to `scrapling` to spin up a stealthy headed browser (using xvfb-run or Xvfb on Linux for background execution), execute JavaScript, and bypass Turnstile challenges.
+In the default `Fetch()` fallback chain, `scrapling` is the fourth engine tried.
+If simple requests, TLS impersonation, and script-based bypasses fail,
+StealthPlex escalates to `scrapling` to spin up a stealthy headed browser
+(using xvfb-run or Xvfb on Linux for background execution), execute
+JavaScript, and bypass Turnstile challenges.
