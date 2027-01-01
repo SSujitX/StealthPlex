@@ -935,6 +935,8 @@ def test_worker_gets_a_large_job_late() -> None:
             processes.run_worker("fake", sys.executable, script, job, 1.0)
         except FetchError as exc:
             assert "timed out after 1 s" in str(exc), exc
+        else:
+            raise AssertionError("a worker that never answers must time out")
         assert time.monotonic() - start < 8.0
 
 
