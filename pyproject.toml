@@ -17,6 +17,7 @@ keywords = [
     "cloudscraper",
     "scrapling",
     "seleniumbase",
+    "camoucat",
     "tls-fingerprint",
     "bot-detection",
 ]
@@ -39,7 +40,10 @@ curl_cffi = ["curl-cffi"]
 cloudscraper = ["cloudscraper"]
 scrapling = ["scrapling[fetchers]"]
 seleniumbase = ["seleniumbase"]
-all = ["wreq", "curl-cffi", "cloudscraper", "scrapling[fetchers]", "seleniumbase"]
+# Needs an older Playwright than scrapling, so it cannot share an environment with it.
+# Next to other engines use: python -m StealthPlex install camoucat
+camoucat = ["camoucat>=0.5.13"]
+all = ["wreq", "curl-cffi", "scrapling[fetchers]", "seleniumbase"]
 
 [project.urls]
 Homepage = "https://github.com/SSujitX/StealthPlex"
@@ -47,6 +51,15 @@ Repository = "https://github.com/SSujitX/StealthPlex"
 Documentation = "https://github.com/SSujitX/StealthPlex#readme"
 Issues = "https://github.com/SSujitX/StealthPlex/issues"
 Changelog = "https://github.com/SSujitX/StealthPlex/releases"
+
+[project.scripts]
+stealthplex = "StealthPlex.__main__:main"
+
+[tool.uv]
+conflicts = [
+    [{ extra = "camoucat" }, { extra = "scrapling" }],
+    [{ extra = "camoucat" }, { extra = "all" }],
+]
 
 [build-system]
 requires = ["hatchling"]
