@@ -3,7 +3,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from StealthPlex.cookies import cookie_jar, cookies_from_browser
-from StealthPlex.engines.base import BROWSER_OPTIONS, is_importable, merge_identity
+from StealthPlex.engines.base import (
+    BROWSER_OPTIONS,
+    HTTP_TIMEOUT,
+    is_importable,
+    merge_identity,
+)
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
@@ -26,15 +31,6 @@ def _normalize_headers(headers: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in headers.items()}
 
 
-def _normalize_cookies(jar: Any) -> dict[str, str]:
-    if jar is None:
-        return {}
-    try:
-        return {cookie.name: cookie.value for cookie in jar}
-    except (AttributeError, TypeError):
-        return {}
-
-
 def response_from_cloudscraper(
     upstream: RequestsResponse,
     *,
@@ -44,17 +40,19 @@ def response_from_cloudscraper(
     """Build StealthPlex Response from requests/cloudscraper Response."""
     content: bytes = upstream.content or b""
     encoding = upstream.encoding or "utf-8"
+    steps = (*upstream.history, upstream)
+    received = tuple(c for step in steps for c in cookies_from_browser(step.cookies))
     return Response(
         status_code=int(upstream.status_code),
         headers=_normalize_headers(upstream.headers),
         content=content,
         text=content.decode(encoding, errors="replace"),
         url=str(upstream.url),
-        cookies=_normalize_cookies(upstream.cookies),
+        cookies={cookie.name: cookie.value for cookie in received},
         engine=engine,
         handle=upstream,
         attempts=attempts,
-        cookie_list=cookies_from_browser(upstream.cookies),
+        cookie_list=received,
     )
 
 
@@ -114,8 +112,8 @@ class CloudscraperEngine:
             req_kwargs["data"] = data
         if json is not None:
             req_kwargs["json"] = json
-        if timeout is not None:
-            req_kwargs["timeout"] = timeout
+        req_kwargs["timeout"] = HTTP_TIMEOUT if timeout is None else timeout
 
+        self.scraper.cookies.clear()
         upstream = self.scraper.request(method.upper(), url, **req_kwargs)
         return response_from_cloudscraper(upstream, attempts=(self.id,))

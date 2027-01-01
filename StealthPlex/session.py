@@ -11,6 +11,8 @@ from StealthPlex.identity import Cookie, Identity
 PASS_COOKIES = frozenset(
     {"cf_clearance", "datadome", "_abck", "reese84", "_px3", "aws-waf-token", "kp_uidz"}
 )
+# These cookies count only for the IP address they were given to.
+_EXIT_COOKIES = PASS_COOKIES | {"__cf_bm"}
 _BROWSER_ONLY_SECONDS = 1800.0
 
 
@@ -35,57 +37,78 @@ class Session:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._cookies: dict[tuple[str, str, str], Cookie] = {}
+        self._cookies: dict[tuple[str | None, str, str, str], Cookie] = {}
         self._passes: list[Pass] = []
         self._browser_only: dict[tuple[str, str | None], float] = {}
 
-    def store(self, cookies: Iterable[Cookie]) -> None:
+    @staticmethod
+    def _key(cookie: Cookie, proxy: str | None) -> tuple[str | None, str, str, str]:
+        """Return where a cookie is kept; passes are kept apart for every proxy."""
+        exit_ = proxy if cookie.name.lower() in _EXIT_COOKIES else None
+        return (exit_, cookie.domain, cookie.path, cookie.name)
+
+    def store(self, cookies: Iterable[Cookie], proxy: str | None = None) -> None:
         """Save cookies under their own domain; an expired one deletes the saved one."""
         now = time.time()
         with self._lock:
             for cookie in cookies:
-                key = (cookie.domain, cookie.path, cookie.name)
+                key = self._key(cookie, proxy)
                 if cookie.expires is not None and cookie.expires <= now:
                     self._cookies.pop(key, None)
                 else:
                     self._cookies[key] = cookie
 
-    def cookies_for(self, url: str) -> tuple[Cookie, ...]:
-        """Return the saved cookies that belong to url, longest path first."""
+    def all_cookies(self, proxy: str | None = None) -> tuple[Cookie, ...]:
+        """Return every live cookie with its scope, for engines that follow redirects."""
         now = time.time()
         with self._lock:
-            live = [c for c in self._cookies.values() if c.expires is None or c.expires > now]
-        found = [cookie for cookie in live if cookie_matches(cookie, url)]
+            return tuple(
+                cookie
+                for key, cookie in self._cookies.items()
+                if key == self._key(cookie, proxy)
+                and (cookie.expires is None or cookie.expires > now)
+            )
+
+    def cookies_for(self, url: str, proxy: str | None = None) -> tuple[Cookie, ...]:
+        """Return the live cookies that belong to url, longest path first."""
+        found = [c for c in self.all_cookies(proxy) if cookie_matches(c, url)]
         return tuple(sorted(found, key=lambda cookie: -len(cookie.path)))
 
-    def all_cookies(self) -> tuple[Cookie, ...]:
-        """Return every saved cookie with its scope, for engines that follow redirects."""
+    def remember_pass(
+        self, url: str, identity: Identity, proxy: str | None, landed: str | None = None
+    ) -> None:
+        """Save which identity passed the check of url, also where a redirect landed."""
+        landed = landed or url
+        saved = self.cookies_for(landed, proxy)
+        earned = next((c for c in saved if c.name.lower() in PASS_COOKIES), None)
+        domain = earned.domain if earned else host_of(landed)
+        new = [Pass(domain, earned.host_only if earned else True, proxy, identity)]
+        if not new[0].covers(url, proxy):
+            new.append(Pass(host_of(url), True, proxy, identity, new[0].earned))
         with self._lock:
-            return tuple(self._cookies.values())
-
-    def remember_pass(self, url: str, identity: Identity, proxy: str | None) -> None:
-        """Save which identity passed the check of url."""
-        earned = next((c for c in self.cookies_for(url) if c.name.lower() in PASS_COOKIES), None)
-        domain = earned.domain if earned else host_of(url)
-        host_only = earned.host_only if earned else True
-        with self._lock:
-            self._passes = [p for p in self._passes if not p.covers(url, proxy)]
-            self._passes.append(Pass(domain, host_only, proxy, identity))
+            old = [p for p in self._passes if not (p.covers(url, proxy) or p.covers(landed, proxy))]
+            self._passes = old + new
 
     def pass_for(self, url: str, proxy: str | None) -> Pass | None:
         """Return the newest pass that counts for url, if any."""
         with self._lock:
             return next((p for p in reversed(self._passes) if p.covers(url, proxy)), None)
 
-    def drop_pass(self, refused: Pass, url: str) -> None:
+    def drop_pass(self, refused: Pass, *urls: str) -> None:
         """Forget a pass the site refused, with its cookies; a newer pass stays."""
+        hosts = {host_of(url) for url in urls}
         with self._lock:
             if refused not in self._passes:
                 return
-            self._passes.remove(refused)
-            for cookie in self.cookies_for(url):
-                if cookie.name.lower() in PASS_COOKIES:
-                    self._cookies.pop((cookie.domain, cookie.path, cookie.name), None)
+            self._passes = [
+                p
+                for p in self._passes
+                if p.earned > refused.earned or not any(p.covers(u, refused.proxy) for u in urls)
+            ]
+            for cookie in self.all_cookies(refused.proxy):
+                theirs = any(domain_matches(h, cookie.domain) for h in hosts)
+                if theirs and cookie.name.lower() in PASS_COOKIES:
+                    self._cookies.pop(self._key(cookie, refused.proxy), None)
 
     def mark_browser_only(self, url: str, proxy: str | None) -> None:
         """Remember that only a browser gets through to this host for now."""

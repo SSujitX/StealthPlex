@@ -8,15 +8,19 @@ import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from unittest import mock
 
-from StealthPlex import Fetch
+from StealthPlex import Fetch, fallback_client
+from StealthPlex.browsers import BROWSER_LOCK
 from StealthPlex.cookies import cookie_matches, parse_set_cookie
 from StealthPlex.engines import registry
-from StealthPlex.engines.base import is_importable
+from StealthPlex.engines.base import HTTP_TIMEOUT, is_importable
+from StealthPlex.engines.registry import create_engine
 from StealthPlex.exceptions import EscalationExhausted, FetchError
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
 from StealthPlex.response import Response
+from StealthPlex.session import Session
 
 CHALLENGE = "<title>Just a moment...</title><script>window._cf_chl_opt={cType:'managed'}</script>"
 CHROME = Identity("Mozilla/5.0 Chrome/159.0.0.0", {"sec-ch-ua": '"Chromium";v="159"'})
@@ -242,6 +246,155 @@ def test_network_errors() -> None:
     assert not browser.calls
 
 
+def test_form_is_sent_once() -> None:
+    """A form the site itself refused is not sent again; one a firewall stopped is."""
+    def refuse(method: str, url: str, options: dict[str, Any]) -> Response:
+        return make_response("curl_cffi", 403, "<html>wrong token</html>", url)
+
+    def firewall(method: str, url: str, options: dict[str, Any]) -> Response:
+        headers = {"content-type": "text/html", "server": "cloudflare"}
+        return make_response("curl_cffi", 403, "<p>Error code: 1020</p>", url, headers=headers)
+
+    def fine(method: str, url: str, options: dict[str, Any]) -> Response:
+        return make_response("wreq", 200, "ok", url)
+
+    for method, answer, sent in (
+        ("POST", refuse, 1), ("PATCH", refuse, 1), ("PUT", refuse, 2), ("POST", firewall, 2),
+    ):
+        fast, other = FakeHttp("curl_cffi", answer), FakeHttp("wreq", fine)
+        browser = FakeBrowser("seleniumbase", passes)
+        with Engines(curl_cffi=fast, wreq=other, seleniumbase=browser):
+            response = Fetch().request(method, SITE)
+        assert len(fast.calls) + len(other.calls) == sent, (method, answer.__name__)
+        assert response.blocked == (sent == 1) and not browser.calls, (method, response)
+
+
+def test_form_needs_an_http_engine() -> None:
+    """Without an HTTP engine no browser is started for a form, as it cannot send one."""
+    browser = FakeBrowser("seleniumbase", passes)
+    with Engines(seleniumbase=browser):
+        try:
+            Fetch().post(SITE, data="x")
+        except EscalationExhausted as exc:
+            assert "cannot send POST" in str(exc)
+        else:
+            raise AssertionError("a browser cannot send a form")
+    assert not browser.calls
+
+
+def test_option_one_engine_does_not_know() -> None:
+    """An option only one engine knows moves the request, also a form, to that engine."""
+    def strict(method: str, url: str, options: dict[str, Any]) -> Response:
+        raise TypeError("unexpected keyword argument 'verify'")
+
+    def fine(method: str, url: str, options: dict[str, Any]) -> Response:
+        return make_response("wreq", 200, "ok", url)
+
+    with Engines(curl_cffi=FakeHttp("curl_cffi", strict), wreq=FakeHttp("wreq", fine)):
+        assert Fetch().post(SITE, verify=False).text == "ok"
+
+
+def test_pass_belongs_to_its_proxy() -> None:
+    """A pass earned through one proxy is never used through another one."""
+    one, two = "http://one.test:1", "http://two.test:2"
+
+    def earn(method: str, url: str, options: dict[str, Any]) -> Response:
+        assert not [c for c in options["cookie_list"] if c.name == "cf_clearance"]
+        page = passes(method, url, options)
+        cookie = Cookie("cf_clearance", options["proxy"], "example.com", secure=True)
+        return make_response(
+            "seleniumbase", 200, page.text, url, identity=CHROME, cookie_list=(cookie,),
+        )
+
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        for cookie in options["cookie_list"]:
+            assert cookie.name != "cf_clearance" or cookie.value == options["proxy"], cookie
+        return needs_pass(method, url, options)
+
+    browser = FakeBrowser("seleniumbase", earn)
+    with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=browser):
+        fetch = Fetch()
+        fetch._session.store([Cookie("sid", "1", "example.com")])
+        for proxy in (one, two, one, two):
+            assert fetch.get(SITE, proxy=proxy).text == "real GET"
+        assert {c.name for c in fetch._session.all_cookies(one)} == {"sid", "cf_clearance"}
+    assert len(browser.calls) == 2, len(browser.calls)
+
+
+def test_browsers_share_their_time() -> None:
+    """A page nobody gets past costs the browser time once, not once per browser."""
+    now = [1000.0]
+    given: list[float] = []
+
+    def stuck(method: str, url: str, options: dict[str, Any]) -> Response:
+        given.append(options["timeout"])
+        now[0] += options["timeout"]
+        return make_response("seleniumbase", 403, CHALLENGE, url)
+
+    names = ("seleniumbase", "scrapling", "camoucat")
+    browsers = {name: FakeBrowser(name, stuck) for name in names}
+    with (
+        Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), **browsers),
+        mock.patch.object(fallback_client.time, "monotonic", lambda: now[0]),
+    ):
+        assert Fetch(browser_timeout=90.0).get(SITE).blocked
+    assert [round(seconds) for seconds in given] == [30, 30, 30], given
+
+
+def test_pass_found_while_waiting() -> None:
+    """A thread that waited uses the pass of another one, without blocking other browsers."""
+    held: list[bool] = []
+
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        if options.get("identity"):
+            held.append(BROWSER_LOCK.locked())
+        return needs_pass(method, url, options)
+
+    fast, browser = FakeHttp("curl_cffi", site), FakeBrowser("seleniumbase", passes)
+    with Engines(curl_cffi=fast, seleniumbase=browser):
+        fetch, results = Fetch(), []
+        thread = threading.Thread(target=lambda: results.append(fetch.get(SITE)))
+        with BROWSER_LOCK:
+            thread.start()
+            while not fast.calls:
+                time.sleep(0.01)
+            time.sleep(0.1)
+            fetch._session.store([Cookie("cf_clearance", "PASS", "example.com", secure=True)])
+            fetch._session.remember_pass(SITE, CHROME, None)
+        thread.join()
+    assert results[0].text == "real GET" and not browser.calls and held == [False], held
+
+
+def test_pass_after_a_redirect() -> None:
+    """A pass earned behind a redirect to https counts there, and is dropped completely."""
+    plain, landed = "http://shop.example.com/", "https://shop.example.com/"
+    session = Session()
+    session.store([Cookie("cf_clearance", "PASS", "example.com", secure=True)])
+    session.remember_pass(plain, CHROME, None, landed)
+    earned = session.pass_for("https://www.example.com/", None)
+    assert earned and session.pass_for(plain, None) == earned
+    session.drop_pass(earned, plain)
+    assert not session.pass_for(landed, None) and not session.all_cookies()
+    session.remember_pass("https://a.test/", CHROME, None, "https://b.test/")
+    assert session.pass_for("https://a.test/", None) and session.pass_for("https://b.test/", None)
+
+
+def test_saved_cookies() -> None:
+    """Expired cookies are not sent, and a cookie given for one request wins."""
+    fast = FakeHttp("curl_cffi", lambda method, url, _: make_response("curl_cffi", 200, "", url))
+    with Engines(curl_cffi=fast):
+        fetch = Fetch()
+        fetch._session.store([
+            Cookie("old", "1", "example.com", expires=time.time() + 0.05),
+            Cookie("sid", "SAVED", "example.com"),
+            Cookie("sid", "ELSEWHERE", "other.test"),
+        ])
+        time.sleep(0.1)
+        fetch.get(SITE, cookies={"sid": "MINE"})
+    sent = [(c.name, c.value) for c in fast.calls[0][2]["cookie_list"]]
+    assert sent == [("sid", "ELSEWHERE")], sent
+
+
 def test_proxy_password_stays_secret() -> None:
     """Error texts never carry the proxy password."""
     def leak(method: str, url: str, options: dict[str, Any]) -> Response:
@@ -253,6 +406,7 @@ def test_proxy_password_stays_secret() -> None:
         except EscalationExhausted as exc:
             assert "p%40ss" not in str(exc) and "someone" not in str(exc), str(exc)
     assert redact("bad p@ss here", "http://u:p%40ss@h:1") == "bad *** here"
+    assert redact("x http://bot:my%20pw@h:1", "http://bot:my pw@h:1") == "x http://***:***@h:1"
 
 
 def test_cookie_scope() -> None:
@@ -289,6 +443,8 @@ class Site(BaseHTTPRequestHandler):
             extra = {"Set-Cookie": "sid=; Path=/; Max-Age=0"}
         elif self.path == "/401":
             status = 401
+        elif self.path == "/slow":
+            time.sleep(2.0)
         body = self.headers.get("User-Agent", "").encode()
         self.send_response(status)
         for name, value in {"Content-Type": "text/html", **extra}.items():
@@ -327,10 +483,48 @@ def test_real_http_engines() -> None:
             fetch._session.remember_pass(one, CHROME, None)
             assert fetch.get(f"{one}/ua").text == CHROME.user_agent, engine
             assert not fetch.get(f"{one}/login", allow_redirects=False).url.startswith(two)
+            direct = create_engine(engine).request("GET", f"{one}/login", allow_redirects=None)
+            assert direct.url.startswith(two), (engine, direct.url)
+            started = time.monotonic()
+            try:
+                fetch.get(f"{one}/slow", timeout=0.3)
+            except EscalationExhausted:
+                assert time.monotonic() - started < 1.5, engine
+            else:
+                raise AssertionError(f"{engine} ignored the timeout")
             answer = fetch.get(f"{one}/401")
             assert answer.status_code == 401 and not answer.blocked, engine
     finally:
         server.shutdown()
+
+
+def test_http_engines_never_wait_forever() -> None:
+    """Without a timeout from the caller a stalled site still ends the request."""
+    class Stop(Exception):
+        """Raised instead of sending."""
+
+    seen: list[float] = []
+
+    class Upstream:
+        """Takes the place of the session or client of an engine."""
+
+        def request(self, *_: object, **options: Any) -> None:
+            """Note the timeout that would be used."""
+            limit = options["timeout"]
+            seen.append(limit if isinstance(limit, float) else limit.total_seconds())
+            raise Stop
+
+    for name, attribute in (("curl_cffi", "_session"), ("wreq", "_client")):
+        if not is_importable(name):
+            continue
+        engine = create_engine(name)
+        setattr(engine, attribute, Upstream())
+        for timeout in (None, 5.0):
+            try:
+                engine.request("GET", SITE, timeout=timeout)
+            except Stop:
+                pass
+        assert seen[-2:] == [HTTP_TIMEOUT, 5.0], (name, seen)
 
 
 def test_inside_asyncio() -> None:

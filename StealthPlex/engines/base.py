@@ -8,6 +8,7 @@ from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
 
 BROWSER_OPTIONS = frozenset({"headless", "solve_captcha", "solve_cloudflare"})
+HTTP_TIMEOUT = 30.0
 
 
 class Engine(Protocol):

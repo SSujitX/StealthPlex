@@ -54,7 +54,7 @@ def Fetch(
     fallback: list[EngineId] | None = None,
     proxy: str | None = None,
     headless: bool | None = None,
-    browser_timeout: float = 60.0,
+    browser_timeout: float = 90.0,
 ) -> FallbackClient: ...
 
 
@@ -64,7 +64,7 @@ def Fetch(
     fallback: list[EngineId] | None = None,
     proxy: str | None = None,
     headless: bool | None = None,
-    browser_timeout: float = 60.0,
+    browser_timeout: float = 90.0,
 ) -> Any:
     """Create a stealth fetch handle.
 

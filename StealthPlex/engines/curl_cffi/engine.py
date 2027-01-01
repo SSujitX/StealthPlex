@@ -5,7 +5,12 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from StealthPlex.cookies import cookie_jar, parse_set_cookies
-from StealthPlex.engines.base import BROWSER_OPTIONS, is_importable, merge_identity
+from StealthPlex.engines.base import (
+    BROWSER_OPTIONS,
+    HTTP_TIMEOUT,
+    is_importable,
+    merge_identity,
+)
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
@@ -135,7 +140,7 @@ class CurlCffiEngine:
             params=params,
             data=data,
             json=json,
-            timeout=timeout,
+            timeout=HTTP_TIMEOUT if timeout is None else timeout,
             **kwargs,
         )
         return response_from_curl(upstream, attempts=(self.id,))

@@ -6,7 +6,12 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from StealthPlex.cookies import parse_set_cookies
-from StealthPlex.engines.base import BROWSER_OPTIONS, is_importable, merge_identity
+from StealthPlex.engines.base import (
+    BROWSER_OPTIONS,
+    HTTP_TIMEOUT,
+    is_importable,
+    merge_identity,
+)
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
@@ -146,7 +151,7 @@ class WreqEngine:
         wreq_method = method_map.get(method.upper(), Method.GET)
         skip = BROWSER_OPTIONS | {"stream", "allow_redirects"}
         req_kwargs: dict[str, Any] = {k: v for k, v in kwargs.items() if k not in skip}
-        follow = kwargs.get("allow_redirects", True)
+        follow = kwargs.get("allow_redirects") is not False
         req_kwargs.setdefault("redirect", Redirects.limited(30) if follow else Redirects.none())
         headers = merge_identity(headers, identity)
         if identity is not None:
@@ -162,15 +167,16 @@ class WreqEngine:
             req_kwargs["form" if form else "body"] = data
         if params is not None:
             req_kwargs["query"] = params
-        if timeout is not None:
-            req_kwargs["timeout"] = datetime.timedelta(seconds=timeout)
+        seconds = HTTP_TIMEOUT if timeout is None else timeout
+        req_kwargs["timeout"] = datetime.timedelta(seconds=seconds)
         jar = Jar()
         for item in cookie_list:
             scheme = "https" if item.secure else "http"
             domain = None if item.host_only else item.domain
+            host = f"[{item.domain}]" if ":" in item.domain else item.domain
             jar.add(
                 WreqCookie(item.name, item.value, domain, item.path, secure=item.secure),
-                f"{scheme}://{item.domain}{item.path}",
+                f"{scheme}://{host}{item.path}",
             )
         for name, value in (cookies or {}).items():
             jar.add(WreqCookie(str(name), str(value), path="/"), url)
