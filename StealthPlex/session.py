@@ -92,13 +92,14 @@ class Session:
         engine: str | None = None,
     ) -> None:
         """Save who passed the check of url and its cookies, also where a redirect landed."""
-        landed = landed or url
+        landed, cookies, today = landed or url, tuple(cookies), time.time()
         with self._lock:
             self.store(cookies, proxy, identity)
             scopes = {
                 (cookie.domain, cookie.host_only)
-                for cookie in self.all_cookies(proxy, identity)
+                for cookie in cookies
                 if cookie.name.lower() in PASS_COOKIES
+                and (cookie.expires is None or cookie.expires > today)
                 and (cookie_matches(cookie, landed) or cookie_matches(cookie, url))
             }
             for host in (host_of(landed), host_of(url)):

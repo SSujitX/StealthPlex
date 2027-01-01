@@ -489,6 +489,12 @@ def test_pass_after_a_redirect() -> None:
     session = Session()
     session.remember_pass(landed, CHROME, None, "https://login.other.test/", [CLEARANCE])
     assert session.pass_for("https://www.example.com/", None), "counts for the whole first site"
+    # A browser that never got the clearance does not take over the pass of another one.
+    session = Session()
+    session.remember_pass("https://example.com/", CHROME, None, None, [CLEARANCE], "seleniumbase")
+    session.remember_pass(landed, CHROME, None, "https://login.other.test/", [], "scrapling")
+    kept = session.pass_for("https://www.example.com/", None)
+    assert kept and kept.engine == "seleniumbase", kept
 
 
 def test_dropping_a_pass_keeps_others() -> None:
