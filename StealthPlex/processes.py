@@ -88,6 +88,20 @@ def kill_process_tree(process: subprocess.Popen[bytes]) -> None:
                 process.kill()
 
 
+def _processes_of(folder: str) -> list[int]:
+    """Find the processes on Linux that were started with this folder for their files."""
+    found: list[int] = []
+    if sys.platform != "linux":
+        return found
+    for entry in Path("/proc").glob("[0-9]*"):
+        for source in ("environ", "cmdline"):
+            with suppress(OSError):
+                if folder.encode() in (entry / source).read_bytes():
+                    found.append(int(entry.name))
+                    break
+    return found
+
+
 @contextmanager
 def _private_folder() -> Iterator[str]:
     """Give one browser visit a folder for all its files, which then goes away."""
@@ -97,8 +111,13 @@ def _private_folder() -> Iterator[str]:
         yield folder
     finally:
         for _ in range(15):
+            # Playwright gives browsers a process group of their own, so killpg misses them.
+            left = _processes_of(folder)
+            for pid in left:
+                with suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
             shutil.rmtree(folder, ignore_errors=True)
-            if not os.path.exists(folder):
+            if not left and not os.path.exists(folder):
                 break
             time.sleep(0.2)
 
