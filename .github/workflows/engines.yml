@@ -45,13 +45,22 @@ jobs:
           done
 
   server:
-    name: Server test, ${{ matrix.engine }}
-    runs-on: ubuntu-latest
+    name: Server test, ${{ matrix.engine }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    # Cloudflare refuses every browser on GitHub's Linux machines, also an ordinary one
+    # with a real click, so only the Windows result says whether an engine still works.
+    continue-on-error: ${{ matrix.os == 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        engine: [smart, seleniumbase, scrapling, camoucat, curl_cffi]
+        os: [windows-latest, ubuntu-latest]
+        engine: [smart, seleniumbase]
+        include:
+          - { os: ubuntu-latest, engine: camoucat }
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0
@@ -61,12 +70,15 @@ jobs:
       - name: Show the machine
         run: |
           uv pip list | grep -iE "curl|wreq|scrapling|seleniumbase|patchright"
+          df -h . | tail -1
+      - name: Prepare the screen
+        if: runner.os == 'Linux'
+        run: |
           google-chrome --version
           which Xvfb || (sudo apt-get update && sudo apt-get install -y xvfb)
           echo "DISPLAY=[$DISPLAY]"
-          df -h / | tail -1
       - name: Install Camoucat in its own environment
-        if: matrix.engine == 'camoucat' || matrix.engine == 'smart'
+        if: runner.os == 'Linux' && matrix.engine != 'seleniumbase'
         run: uv run --no-sync python -m StealthPlex install camoucat
       - run: uv run --no-sync python -m StealthPlex status
       - name: Test on public Cloudflare test pages

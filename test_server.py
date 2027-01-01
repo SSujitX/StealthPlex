@@ -41,7 +41,7 @@ def check(fetch: object, page: str) -> tuple[bool, str]:
 
 
 def main() -> int:
-    """Check every page twice, so reuse of a pass shows in the times."""
+    """Check every page twice; succeed when more than half of the requests got through."""
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("StealthPlex").setLevel(logging.DEBUG)
     name = sys.argv[1] if len(sys.argv) > 1 else "smart"
@@ -67,7 +67,7 @@ def main() -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as file:
             file.write("\n".join(lines) + "\n")
-    return 0 if passed else 1
+    return 0 if passed * 2 > total else 1
 
 
 if __name__ == "__main__":
