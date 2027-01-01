@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Raise the version in pyproject.toml by $BUMP and print version, tag and previous tag.
-# Without $BUMP the run was started by a tag, which must match pyproject.toml.
+# A run on a tag, pushed or chosen by hand, publishes exactly the version of that tag.
 set -euo pipefail
 
 fail() {
@@ -8,26 +8,24 @@ fail() {
   exit 1
 }
 
-if [[ -n "${BUMP:-}" && "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" && "$DRY_RUN" != true ]]; then
+bump="${BUMP:-current}"
+if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+  [[ "$bump" == current ]] || fail "$GITHUB_REF_NAME is a tag: choose current"
+elif [[ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" && "$DRY_RUN" != true ]]; then
   fail "Release from $DEFAULT_BRANCH, not from $GITHUB_REF_NAME"
 fi
-if [[ -n "${BUMP:-}" && "$BUMP" != current ]]; then
-  uv version --bump "$BUMP" --no-sync >&2
+if [[ "$bump" != current ]]; then
+  uv version --bump "$bump" --no-sync >&2
 fi
 
 version="$(uv version --short)"
 tag="v$version"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "The version must be X.Y.Z, not $version"
 
-if [[ -z "${BUMP:-}" ]]; then
+if [[ "$GITHUB_REF_TYPE" == tag ]]; then
   [[ "$GITHUB_REF_NAME" == "$tag" ]] || fail "$GITHUB_REF_NAME, but pyproject.toml has $version"
-elif tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")"; then
-  # Only "current" on the release commit itself may go on with a tag that exists.
-  if [[ "$BUMP" != current ]]; then
-    fail "$tag exists already. To finish a release that stopped half way, choose current"
-  elif [[ "$tagged" != "$(git rev-parse HEAD)" ]]; then
-    fail "$tag exists already on another commit. Choose patch, minor or major"
-  fi
+elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  fail "$tag exists already. To finish that release, run the workflow from the tag with current"
 fi
 
 echo "version=$version"

@@ -6,9 +6,10 @@
 #   3. Pushes the release commit and the tag vX.Y.Z
 #   4. Uploads to PyPI and creates the GitHub Release
 #
-# The version lives in pyproject.toml only. Notes come from the commit messages.
-# "current" publishes the version of pyproject.toml as it is. It also finishes a release
-# that stopped after step 3. Pushing a tag vX.Y.Z by hand publishes that version.
+# The version is set in pyproject.toml, uv.lock follows. Notes come from the commit messages.
+# "current" publishes the version of pyproject.toml as it is.
+# Stopped after step 3: choose the tag under "Use workflow from" and bump = current.
+# Pushing a tag vX.Y.Z by hand publishes that version.
 
 name: Release
 run-name: Release (${{ inputs.bump || github.ref_name }}${{ inputs.dry_run && ', dry run' || '' }})
@@ -27,7 +28,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: Try everything, publish nothing
+        description: Only try it, publish nothing
         type: boolean
         default: false
   push:
@@ -104,7 +105,7 @@ jobs:
         uses: astral-sh/attest-action@v0.0.8
 
       - name: Push the release commit and the tag
-        if: github.event_name == 'workflow_dispatch'
+        if: github.ref_type == 'branch'
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
@@ -112,7 +113,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pyproject.toml uv.lock
           git diff --cached --quiet || git commit -m "chore(release): $TAG"
-          git rev-parse -q --verify "refs/tags/$TAG" || git tag -a "$TAG" -m "StealthPlex $TAG"
+          git tag -a "$TAG" -m "StealthPlex $TAG"
           if [ "$DRY_RUN" = false ]; then
             git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/$TAG"
           fi

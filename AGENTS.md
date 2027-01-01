@@ -134,11 +134,11 @@ StealthPlex/                         # repo root
 ## Release
 
 - GitHub → Actions → Release → Run workflow → bump `patch`, `minor`, `major` or `current`
-- `dry_run` tries every step and publishes nothing
-- The version lives in `pyproject.toml` only; the workflow raises it, commits and tags `vX.Y.Z`
+- `dry_run` tests, builds and logs in to PyPI, but signs, pushes and publishes nothing
+- The workflow raises the version in `pyproject.toml` and `uv.lock`, commits and tags `vX.Y.Z`
 - PyPI trusts the workflow file, no token: never rename `.github/workflows/pypi-publish.yml`
 - Release notes come from the commit messages, so every subject must make sense to users
-- Stopped half way, tag already pushed: run it again with `current`
+- Stopped after the tag was pushed: run it again from that tag ("Use workflow from") with `current`
 
 ## Code style
 

@@ -1,6 +1,6 @@
 name: Checks
 
-# Tests that need no network, with the newest version of every engine.
+# Tests that need no network, with the newest version of the engines in the extra `all`.
 # Used by engines.yml and before every release.
 on:
   workflow_call:
