@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from StealthPlex.engines.base import Engine
+from StealthPlex.engines.camoucat import CamoucatEngine
 from StealthPlex.engines.cloudscraper import CloudscraperEngine
 from StealthPlex.engines.curl_cffi import CurlCffiEngine
 from StealthPlex.engines.scrapling import ScraplingEngine
@@ -19,6 +20,7 @@ _REGISTRY: dict[EngineId, EngineFactory] = {
     "cloudscraper": CloudscraperEngine,
     "scrapling": ScraplingEngine,
     "seleniumbase": SeleniumBaseEngine,
+    "camoucat": CamoucatEngine,
 }
 
 

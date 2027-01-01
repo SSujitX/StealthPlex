@@ -47,7 +47,7 @@ ENGINE_INFO: dict[EngineId, EngineInfo] = {
         title="cloudscraper",
         github="https://github.com/VeNoMouS/cloudscraper",
         extra="cloudscraper",
-        summary="Cloudflare-aware scraper built on requests (Layer 2).",
+        summary="Older Cloudflare scraper built on requests; no longer in the default order.",
         handle="``fetch.create_scraper().get(...)``, ``fetch.CloudScraper()``, ``fetch.get_tokens(url)``.",
         examples="""    fetch = Fetch(engine="cloudscraper")
     scraper = fetch.create_scraper(browser="chrome")
@@ -58,7 +58,7 @@ ENGINE_INFO: dict[EngineId, EngineInfo] = {
         title="scrapling",
         github="https://github.com/D4Vinci/Scrapling",
         extra="scrapling",
-        summary="Stealth fetcher with headed/Xvfb browser support (Layer 3).",
+        summary="Stealth Chrome with a built-in Cloudflare solver (Layer 3).",
         handle="``fetch.fetcher.fetch(...)`` for stealth / dynamic pages.",
         examples="""    fetch = Fetch(engine="scrapling")
     r = fetch.fetcher.fetch("https://example.com", headless=False)""",
@@ -78,6 +78,18 @@ ENGINE_INFO: dict[EngineId, EngineInfo] = {
     sb = fetch.sb_cdp.Chrome("https://example.com")
     sb.solve_captcha()
     sb.driver.stop()""",
+    ),
+    "camoucat": EngineInfo(
+        title="camoucat",
+        github="https://github.com/daijro/camoucat",
+        extra="camoucat",
+        summary="Stealth Firefox that needs no screen, made for servers (formerly Camoufox).",
+        handle="``with fetch.Camoucat(headless=True) as browser:`` then the Playwright API.",
+        examples="""    fetch = Fetch(engine="camoucat")
+    with fetch.Camoucat(headless=True) as browser:
+        page = browser.new_page()
+        page.goto("https://example.com")
+        print(page.content())""",
     ),
 }
 
