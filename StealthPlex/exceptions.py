@@ -33,10 +33,17 @@ class ClientConfigError(FetchConfigError):
 class EscalationExhausted(StealthPlexError):
     """Fallback chain exhausted."""
 
-    def __init__(self, url: str, engines_tried: list[str]) -> None:
+    def __init__(
+        self,
+        url: str,
+        engines_tried: list[str],
+        errors: dict[str, str] | None = None,
+    ) -> None:
         self.url = url
         self.engines_tried = engines_tried
-        super().__init__(f"all engines failed for {url!r}: tried {engines_tried!r}")
+        self.errors = errors or {}
+        reasons = "".join(f"\n  {engine}: {text}" for engine, text in self.errors.items())
+        super().__init__(f"all engines failed for {url!r}: tried {engines_tried!r}{reasons}")
 
 
 class FetchError(StealthPlexError):
