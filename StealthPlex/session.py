@@ -98,7 +98,8 @@ class Session:
             scopes = {
                 (cookie.domain, cookie.host_only)
                 for cookie in self.all_cookies(proxy, identity)
-                if cookie.name.lower() in PASS_COOKIES and cookie_matches(cookie, landed)
+                if cookie.name.lower() in PASS_COOKIES
+                and (cookie_matches(cookie, landed) or cookie_matches(cookie, url))
             }
             for host in (host_of(landed), host_of(url)):
                 if not any(domain_matches(host, d, host_only=only) for d, only in scopes):
@@ -110,23 +111,26 @@ class Session:
             self._passes += [Pass(d, only, proxy, identity, engine, now) for d, only in scopes]
 
     def pass_for(self, url: str, proxy: str | None) -> Pass | None:
-        """Return the newest pass that counts for url, if any."""
+        """Return the pass made for the smallest part of the site that holds url, if any."""
         with self._lock:
-            return next((p for p in reversed(self._passes) if p.covers(url, proxy)), None)
+            found = [p for p in self._passes if p.covers(url, proxy)]
+        return max(found, key=lambda p: (len(p.domain), p.host_only, p.earned), default=None)
 
     def drop_pass(self, refused: Pass, *urls: str) -> None:
-        """Forget a pass the site refused, with its cookies; a newer pass keeps its own."""
+        """Forget a pass the site refused, with its cookies; newer and other ones stay."""
         with self._lock:
             if refused not in self._passes:
                 return
             self._passes = [
                 p
                 for p in self._passes
-                if p.earned > refused.earned or not any(p.covers(u, refused.proxy) for u in urls)
+                if p.earned > refused.earned
+                or p.identity != refused.identity
+                or not any(p.covers(u, refused.proxy) for u in urls)
             ]
             for key, cookie in list(self._cookies.items()):
                 proxy, agent = key[:2]
-                if agent is None or proxy != refused.proxy:
+                if (proxy, agent) != (refused.proxy, refused.identity.user_agent):
                     continue
                 theirs = any(
                     domain_matches(host_of(u), cookie.domain, host_only=cookie.host_only)

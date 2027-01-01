@@ -269,11 +269,12 @@ class FallbackClient:
                 continue
             if browser:
                 least = min(_LEAST_BROWSER_SECONDS, self._browser_timeout)
-                if trail.browser_seconds < least:
+                if trail.browser_seconds <= least / 2:
                     trail.errors[engine_id] = "no time left from browser_timeout"
                     continue
                 share = trail.browser_seconds / (1 + sum(self._is_browser(e) for e in steps))
-                response = self._browse(engine_id, job, fast, trail, max(share, least))
+                seconds = max(share, min(least, trail.browser_seconds))
+                response = self._browse(engine_id, job, fast, trail, seconds)
             else:
                 response = self._send(engine_id, job, trail)
             if response is None:
@@ -430,7 +431,7 @@ class FallbackClient:
             response = self._send(usable, job, trail)
             if response and not response.blocked:
                 return response
-            if response and response.block.next_step in ("browser", "next_engine"):
+            if response and not self._is_final(job, response):
                 self._session.mark_browser_only(job.url, job.proxy)
             if not readable:
                 return response

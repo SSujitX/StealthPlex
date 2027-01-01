@@ -42,12 +42,12 @@ def redact(text: str, proxy: str | None) -> str:
     if not found:
         return text
     user, _, password = login.partition(":")
-    for secret in (password, user):
+    for secret, is_name in ((password, False), (user, True)):
         plain = unquote(secret)
         forms = {secret, plain, quote(plain, safe=""), quote(plain)} - {""}
         for form in sorted(forms, key=len, reverse=True):
             pattern = re.escape(form)
-            if secret is user and len(plain) <= 3:
+            if is_name and len(plain) <= 3:
                 # So short a name would also hit normal words.
                 pattern = rf"(?<![a-z0-9]){pattern}(?=[:@])"
             text = re.sub(pattern, "***", text, flags=re.IGNORECASE)

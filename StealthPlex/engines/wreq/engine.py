@@ -55,7 +55,9 @@ def response_from_wreq(
 ) -> Response:
     """Build StealthPlex Response from wreq blocking Response and the cookies of redirects."""
     content = upstream.bytes()
-    received = (*on_the_way, *_set_cookies(upstream.headers, str(upstream.url)))
+    steps = [(step.headers, str(step.previous)) for step in upstream.history]
+    steps.append((upstream.headers, str(upstream.url)))
+    received = (*on_the_way, *(c for headers, url in steps for c in _set_cookies(headers, url)))
     status = upstream.status
     status = status.as_int() if hasattr(status, "as_int") else int(status)
     return Response(

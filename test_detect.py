@@ -469,6 +469,8 @@ def test_normal_pages_behind_a_vendor() -> None:
         (404, "<h1>Not found</h1><p>MySQL error 1006</p>", "text/html"),
         (403, '{"success": false, "error_code": 1020}', "application/json"),
         (404, beacon, "text/html"),
+        (403, beacon.replace("Shop", "Members only"), "application/json"),
+        (404, "Error 1010", "text/plain"),
     ):
         assert detect_block(_cloudflare(status=status, body=body, content_type=form)) is None, body
     short = "<html><p>Error 1006: connection closed</p></html>"
@@ -481,6 +483,23 @@ def test_short_cloudflare_error_in_a_browser() -> None:
     """A browser wraps Cloudflare's plain text error in a small page of its own."""
     body = '<html><head></head><body><pre style="x">error code: 1006</pre></body></html>'
     _expect(_response(body=body), "cloudflare", "ip_ban", "1006")
+    styled = body.replace("<head>", "<head><style>body{margin:0}</style>")
+    _expect(_response(body=styled), "cloudflare", "ip_ban", "1006")
+    for text, kind, code in (
+        ("Error 1020", "denied", "1020"),
+        ("error_code: 1015", "rate_limit", "1015"),
+    ):
+        page = _cloudflare(status=403, body=text, content_type="text/plain")
+        _expect(page, "cloudflare", kind, code)
+
+
+def test_imperva_script_page() -> None:
+    """A refused page that holds only Imperva's script is its check; one with text is not."""
+    script = '<html><head></head><body><script src="/_Incapsula_Resource?SWJ=7"></script>{}</body>'
+    bare = _response(status=403, body=script.format(""), content_type="text/html")
+    _expect(bare, "imperva", "challenge")
+    page = _response(status=403, body=script.format("Members only"), content_type="text/html")
+    assert str(detect_block(page)) == "unknown denied"
 
 
 def test_large_captcha_in_a_browser() -> None:
@@ -488,7 +507,8 @@ def test_large_captcha_in_a_browser() -> None:
     filler = f"<style>{'a{b:c}' * 4000}</style>"
     datadome = "<script>var dd={'rt':'c','host':'geo.captcha-delivery.com'}</script>"
     human = "<title>Access to this page has been denied</title><div id='px-captcha'></div>"
-    for body, vendor in ((datadome, "datadome"), (human, "perimeterx")):
+    press = "<title>Human Verification</title><div id='px-captcha'></div>"
+    for body, vendor in ((datadome, "datadome"), (human, "perimeterx"), (press, "perimeterx")):
         _expect(_response(body=f"<html>{body}{filler}</html>"), vendor, "captcha")
 
 

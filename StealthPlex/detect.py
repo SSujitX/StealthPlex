@@ -49,8 +49,10 @@ _CF_PAGE_MARKERS = (
     "cloudflare_error",
 )
 # The whole body of Cloudflare's short error, also as a browser shows plain text.
-_CF_SHORT_ERROR_RE = re.compile(r"\s*error code:?\s*\d{4}\s*")
+_CF_SHORT_ERROR_RE = re.compile(r"error(?:[ _]code)?:?\s*\d{4}")
+_HIDDEN_RE = re.compile(r"<(head|title|style|script)\b.*?</\1\s*>", re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]*>")
+_HUMAN_CHECK_TITLES = ("denied", "human", "robot", "verif")
 # Cloudflare sends its 10xx error pages with these; 530 is handled on its own.
 _CF_ERROR_STATUS = (403, 429)
 _TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.DOTALL)
@@ -229,7 +231,8 @@ def _is_open_captcha(low: str) -> bool:
     """True for a DataDome or PerimeterX check that grew large in a browser."""
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return True
-    return "px-captcha" in low and "denied" in (_title_text(low) or "")
+    title = _title_text(low) or ""
+    return "px-captcha" in low and any(word in title for word in _HUMAN_CHECK_TITLES)
 
 
 def _cloudflare_body_block(
@@ -241,7 +244,7 @@ def _cloudflare_body_block(
     """Detect Cloudflare challenge and error pages in the lowered body."""
     if "_cf_chl_opt" in low:
         return _challenge_block(low, retry_after)
-    if _from_cloudflare(headers, low) and _cf_code_allowed(low):
+    if _from_cloudflare(headers, low) and _cf_code_allowed(low, status, headers):
         code = _cf_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
@@ -263,19 +266,27 @@ def _from_cloudflare(headers: dict[str, str], low: str) -> bool:
     return any(marker in low for marker in _CF_PAGE_MARKERS)
 
 
-def _cf_code_allowed(low: str) -> bool:
+def _visible_text(low: str) -> str:
+    """Return what a visitor reads on a small page."""
+    return _TAG_RE.sub(" ", _HIDDEN_RE.sub(" ", low)).strip()
+
+
+def _cf_code_allowed(low: str, status: int, headers: dict[str, str]) -> bool:
     """True when the page is Cloudflare's own error, not a page that mentions a number."""
     if any(marker in low for marker in _CF_PAGE_MARKERS):
         return True
-    return len(low) <= 2000 and bool(_CF_SHORT_ERROR_RE.fullmatch(_TAG_RE.sub(" ", low)))
+    if headers and status not in _CF_ERROR_STATUS:
+        return False
+    return len(low) <= 2000 and bool(_CF_SHORT_ERROR_RE.fullmatch(_visible_text(low)))
 
 
 def _vendor_body_block(low: str, status: int, retry_after: float | None) -> Block | None:
     """Detect non-Cloudflare bot vendors in the lowered body."""
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return Block("datadome", "captcha", retry_after=retry_after)
-    # Imperva puts its script on normal pages too; only the check itself is a frame.
-    if _IMPERVA_FRAME_RE.search(low):
+    # Imperva puts its script on normal pages too; its check is a frame or nothing but the script.
+    bare = status == 403 and "_incapsula_resource" in low and not _visible_text(low)
+    if bare or _IMPERVA_FRAME_RE.search(low):
         return Block("imperva", "challenge", retry_after=retry_after)
     for vendor, kind, needles in _SUBSTRING_RULES:
         if any(needle in low for needle in needles):

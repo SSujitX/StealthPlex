@@ -366,6 +366,19 @@ def test_no_browser_after_the_time_is_up() -> None:
     assert len(first.calls) == 1 and not second.calls
 
 
+def test_short_time_still_tries_every_browser() -> None:
+    """A browser that fails at once leaves its time to the next one."""
+    def missing(method: str, url: str, options: dict[str, Any]) -> Response:
+        raise RuntimeError("chrome is missing")
+
+    for seconds in (5.0, 10.0):
+        second = FakeBrowser("scrapling", passes)
+        with Engines(seleniumbase=FakeBrowser("seleniumbase", missing), scrapling=second):
+            fetch = Fetch(fallback=["seleniumbase", "scrapling"], browser_timeout=seconds)
+            assert fetch.get(SITE).text == "<html>browser page</html>"
+        assert second.calls[0][2]["timeout"] <= seconds
+
+
 def test_pass_found_while_waiting() -> None:
     """A thread that waited uses the pass of another one, without blocking other browsers."""
     held: list[bool] = []
@@ -424,6 +437,44 @@ def test_form_goes_out_once_with_a_shared_pass() -> None:
     assert reached == ["POST", "POST"], reached
 
 
+def test_refused_form_keeps_fast_http() -> None:
+    """A form the site refuses after a passed check says nothing about later requests."""
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        if method == "POST" and options.get("identity"):
+            return make_response("curl_cffi", 403, "<h1>Invalid token</h1>", url)
+        return needs_pass(method, url, options)
+
+    browser = FakeBrowser("seleniumbase", passes)
+    with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=browser):
+        fetch = Fetch()
+        assert fetch.post(SITE, json={"a": 1}).status_code == 403
+        assert fetch.get(SITE).text == "real GET" and len(browser.calls) == 1
+
+
+def test_passes_of_two_subdomains_live_together() -> None:
+    """A pass for one host and a pass for the whole site do not push each other out."""
+    one, two = "https://one.example.com/", "https://two.example.com/"
+    own = Cookie("datadome", "OWN", "two.example.com", host_only=True)
+
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        need = (FIREFOX, "datadome") if url == two else (CHROME, "cf_clearance")
+        names = {c.name for c in options["cookie_list"] if cookie_matches(c, url)}
+        if options.get("identity") == need[0] and need[1] in names:
+            return make_response("curl_cffi", 200, "real", url)
+        return needs_pass(method, url, {"cookie_list": ()})
+
+    def earn(method: str, url: str, options: dict[str, Any]) -> Response:
+        who, cookie = (FIREFOX, own) if url == two else (CHROME, CLEARANCE)
+        return make_response("seleniumbase", 200, "", url, identity=who, cookie_list=(cookie,))
+
+    browser = FakeBrowser("seleniumbase", earn)
+    with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=browser):
+        fetch = Fetch()
+        for url in (two, one, two, one, two, one):
+            assert fetch.get(url).text == "real", url
+    assert len(browser.calls) == 2, len(browser.calls)
+
+
 def test_pass_after_a_redirect() -> None:
     """A pass earned behind a redirect to https counts there, and is dropped completely."""
     plain, landed = "http://shop.example.com/", "https://shop.example.com/"
@@ -435,6 +486,9 @@ def test_pass_after_a_redirect() -> None:
     assert not session.pass_for(landed, None) and not session.all_cookies(None, CHROME)
     session.remember_pass("https://a.test/", CHROME, None, "https://b.test/")
     assert session.pass_for("https://a.test/", None) and session.pass_for("https://b.test/", None)
+    session = Session()
+    session.remember_pass(landed, CHROME, None, "https://login.other.test/", [CLEARANCE])
+    assert session.pass_for("https://www.example.com/", None), "counts for the whole first site"
 
 
 def test_dropping_a_pass_keeps_others() -> None:
@@ -554,6 +608,7 @@ def test_proxy_password_stays_secret() -> None:
         ("http://alice:pa#ss@h:1", "failed http://alice:pa#ss@h:1", "failed http://***:***@h:1"),
         ("http://alice:pa?ss@h:1", "failed http://alice:pa?ss@h:1", "failed http://***:***@h:1"),
         ("http://alice:p%2Fss@h:1", "failed alice:p%2fss@h:1", "failed ***:***@h:1"),
+        ("http://a:a@h:1", "password a at //a:a@h:1", "p***ssword *** ***t //***:***@h:1"),
         ("bob:pw@h:1", "the bobsled, bob:pw@h:1", "the bobsled, ***:***@h:1"),
         ("http://h:1", "failed http://h:1", "failed http://h:1"),
     ):
