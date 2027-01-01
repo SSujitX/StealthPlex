@@ -18,31 +18,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Checks on ${{ matrix.os }}, Python ${{ matrix.python }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, python: "3.11" }
-          - { os: ubuntu-latest, python: "3.14" }
-          - { os: windows-latest, python: "3.13" }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
-      - run: uv venv --python ${{ matrix.python }}
-      - name: Install the newest engines
-        run: uv pip install --upgrade ".[all]"
-      - run: uv pip list
-      - run: |
-          for name in core detect client browsers camoucat; do
-            echo "== $name"
-            uv run --no-sync python "tests/test_$name.py"
-          done
+    uses: ./.github/workflows/checks.yml
 
   server:
     name: Server test, ${{ matrix.engine }} on ${{ matrix.os }}
@@ -62,8 +38,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv venv --python 3.13
       - name: Install the newest engines
         run: uv pip install --upgrade ".[all]"

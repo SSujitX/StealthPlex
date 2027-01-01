@@ -1,0 +1,37 @@
+name: Checks
+
+# Tests that need no network, with the newest version of every engine.
+# Used by engines.yml and before every release.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.13" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv venv --python ${{ matrix.python }}
+      - name: Install the newest engines
+        run: uv pip install --upgrade ".[all]"
+      - run: uv pip list
+      - run: |
+          for name in core detect client browsers camoucat; do
+            echo "== $name"
+            uv run --no-sync python "tests/test_$name.py"
+          done
