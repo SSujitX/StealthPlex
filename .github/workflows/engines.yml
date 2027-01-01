@@ -79,6 +79,8 @@ jobs:
           echo "DISPLAY=[$DISPLAY]"
       - name: Install Camoucat in its own environment
         if: runner.os == 'Linux' && matrix.engine != 'seleniumbase'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-sync python -m StealthPlex install camoucat
       - run: uv run --no-sync python -m StealthPlex status
       - name: Test on public Cloudflare test pages

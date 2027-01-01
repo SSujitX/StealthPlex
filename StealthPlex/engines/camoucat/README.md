@@ -27,7 +27,8 @@ python -m StealthPlex install camoucat
 
 StealthPlex never downloads browsers automatically during a request. The browser archive
 is ~1.63 GB compressed and ~3.5 GB unpacked (~6.25 GB free disk space required including
-a 1 GB safety margin) and is cached in `~/.cache/camoucat` on Linux.
+a 1 GB safety margin) and is cached in `~/.cache/camoucat` on Linux. When the download stops
+with "rate limit exceeded", many people share your IP address: set `GITHUB_TOKEN` and repeat.
 
 ### Bound Engine Mode (`Fetch(engine="camoucat")`)
 
