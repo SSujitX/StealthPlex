@@ -276,6 +276,7 @@ Measured in January 2027 on GitHub's servers, without a proxy, on three public C
 On those Linux machines Cloudflare refused every browser we tried, also an ordinary Chrome and Firefox without any automation and with one real mouse click. Windows passed on the same machine and IP address. Other providers may behave differently, so measure yours: `python test_server.py smart` from this repository. When it fails on Linux, use a Windows server, or try a residential proxy (not measured yet).
 
 - **Browser:** a server has no screen. Install Camoucat, which needs none, or install Chrome and `Xvfb` (`sudo apt install xvfb`); StealthPlex starts `Xvfb` by itself.
+- **Docker:** start the container with `docker run --init`. Without it, ended browser processes stay in the process list as zombies.
 - **IP address:** many sites distrust data-center addresses, and no engine can change that. Use a proxy. The browser and the fast requests both go through it, because a pass only counts for the address that earned it. Use a proxy that keeps one address, not one that changes it on every request.
 - **Options:** `Fetch(headless=True)` always hides the browser, `headless=False` always shows it. `browser_timeout=90` is the time all browsers together may take for one request. `timeout=` on a request counts for the fast engines only.
 
