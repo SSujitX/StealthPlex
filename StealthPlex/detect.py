@@ -48,6 +48,9 @@ _CF_PAGE_MARKERS = (
     "attention required | cloudflare",
     "cloudflare_error",
 )
+# The whole body of Cloudflare's short error, also as a browser shows plain text.
+_CF_SHORT_ERROR_RE = re.compile(r"\s*error code:?\s*\d{4}\s*")
+_TAG_RE = re.compile(r"<[^>]*>")
 # Cloudflare sends its 10xx error pages with these; 530 is handled on its own.
 _CF_ERROR_STATUS = (403, 429)
 _TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.DOTALL)
@@ -59,7 +62,6 @@ _IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource")
 
 # (vendor, kind, texts of which one is enough)
 _SUBSTRING_RULES: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
-    ("imperva", "challenge", ("_incapsula_resource",)),
     ("imperva", "denied", ("incapsula incident id",)),
     ("perimeterx", "captcha", ("#px-captcha", 'id="px-captcha"', "id='px-captcha'")),
 )
@@ -88,7 +90,7 @@ def detect_block(response: Response) -> Block | None:
     raw = _body_prefix(response) if scan or form == "json" else ""
     low = raw.lower()
 
-    if form == "json" and status in _CF_ERROR_STATUS and _from_cloudflare(headers, low):
+    if form == "json" and status in _CF_ERROR_STATUS and "cloudflare_error" in low:
         code = _cf_json_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
@@ -105,13 +107,15 @@ def detect_block(response: Response) -> Block | None:
         if len(raw) <= _SMALL_PAGE and _IMPERVA_FRAME_RE.search(low):
             return Block("imperva", "challenge", retry_after=retry_after)
     elif scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
-        block = _cloudflare_body_block(low, status, form, headers, retry_after)
+        block = _cloudflare_body_block(low, status, headers, retry_after)
         if block is None:
             block = _vendor_body_block(low, status, retry_after)
         if block is not None:
             return block
     elif scan and _is_open_challenge(low):
         return _challenge_block(low, retry_after)
+    elif scan and _is_open_captcha(low):
+        return _vendor_body_block(low, status, retry_after)
 
     if status == 429:
         return Block("unknown", "rate_limit", retry_after=retry_after)
@@ -221,17 +225,23 @@ def _is_open_challenge(low: str) -> bool:
     return "_cf_chl_opt" in low and "/cdn-cgi/challenge-platform/h/" in low
 
 
+def _is_open_captcha(low: str) -> bool:
+    """True for a DataDome or PerimeterX check that grew large in a browser."""
+    if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
+        return True
+    return "px-captcha" in low and "denied" in (_title_text(low) or "")
+
+
 def _cloudflare_body_block(
     low: str,
     status: int,
-    form: str,
     headers: dict[str, str],
     retry_after: float | None,
 ) -> Block | None:
     """Detect Cloudflare challenge and error pages in the lowered body."""
     if "_cf_chl_opt" in low:
         return _challenge_block(low, retry_after)
-    if _from_cloudflare(headers, low) and _cf_code_allowed(low, status, form):
+    if _from_cloudflare(headers, low) and _cf_code_allowed(low):
         code = _cf_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
@@ -253,19 +263,20 @@ def _from_cloudflare(headers: dict[str, str], low: str) -> bool:
     return any(marker in low for marker in _CF_PAGE_MARKERS)
 
 
-def _cf_code_allowed(low: str, status: int, form: str) -> bool:
-    """True when a Cloudflare code in the body is a page signal, not prose."""
-    if status in _CF_ERROR_STATUS or any(marker in low for marker in _CF_PAGE_MARKERS):
+def _cf_code_allowed(low: str) -> bool:
+    """True when the page is Cloudflare's own error, not a page that mentions a number."""
+    if any(marker in low for marker in _CF_PAGE_MARKERS):
         return True
-    return status < 400 and form in ("text", "missing") and len(low.strip()) <= 200
+    return len(low) <= 2000 and bool(_CF_SHORT_ERROR_RE.fullmatch(_TAG_RE.sub(" ", low)))
 
 
 def _vendor_body_block(low: str, status: int, retry_after: float | None) -> Block | None:
     """Detect non-Cloudflare bot vendors in the lowered body."""
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return Block("datadome", "captcha", retry_after=retry_after)
-    if status < 400 and "_incapsula_resource" in low and not _IMPERVA_FRAME_RE.search(low):
-        return None
+    # Imperva puts its script on normal pages too; only the check itself is a frame.
+    if _IMPERVA_FRAME_RE.search(low):
+        return Block("imperva", "challenge", retry_after=retry_after)
     for vendor, kind, needles in _SUBSTRING_RULES:
         if any(needle in low for needle in needles):
             return Block(vendor, kind, retry_after=retry_after)

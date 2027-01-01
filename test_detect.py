@@ -111,7 +111,10 @@ def test_cloudflare_turnstile_is_not_block() -> None:
 def test_cloudflare_ip_ban_codes() -> None:
     """1005-1009 and 1106 are IP bans with the code set."""
     for code in ("1005", "1006", "1007", "1008", "1009", "1106"):
-        body = f"<title>Access denied</title><h1>Error code: {code}</h1>"
+        body = (
+            "<title>Access denied | shop.test used Cloudflare to restrict access</title>"
+            f'<h1>Error</h1><span class="cf-error-code">{code}</span>'
+        )
         _expect(
             _cloudflare(status=403, body=body, content_type="text/html"),
             "cloudflare",
@@ -167,7 +170,7 @@ def test_cloudflare_plain_text_and_json_error_bodies() -> None:
     _expect(
         _cloudflare(
             status=403,
-            body="error_code: 1015",
+            body="error code: 1015",
             content_type="text/plain",
         ),
         "cloudflare",
@@ -267,7 +270,7 @@ def test_akamai() -> None:
 
 def test_imperva() -> None:
     """Imperva challenges via _Incapsula_Resource and denies via incident ID."""
-    challenge = '<script src="/_Incapsula_Resource?SWJIYLWA=123"></script>'
+    challenge = '<iframe src="/_Incapsula_Resource?SWUDNSAI=31&xinfo=9"></iframe>'
     _expect(
         _response(status=403, body=challenge, content_type="text/html"),
         "imperva",
@@ -464,8 +467,29 @@ def test_normal_pages_behind_a_vendor() -> None:
         (200, '{"error_code": 1006}', "application/json"),
         (200, "Error 1015: invalid coupon", "text/plain"),
         (404, "<h1>Not found</h1><p>MySQL error 1006</p>", "text/html"),
+        (403, '{"success": false, "error_code": 1020}', "application/json"),
+        (404, beacon, "text/html"),
     ):
         assert detect_block(_cloudflare(status=status, body=body, content_type=form)) is None, body
+    short = "<html><p>Error 1006: connection closed</p></html>"
+    assert detect_block(_response(body=short)) is None
+    order = _cloudflare(status=403, body="<p>Order error 1006</p>", content_type="text/html")
+    assert str(detect_block(order)) == "unknown denied", "the shop refused it, not Cloudflare"
+
+
+def test_short_cloudflare_error_in_a_browser() -> None:
+    """A browser wraps Cloudflare's plain text error in a small page of its own."""
+    body = '<html><head></head><body><pre style="x">error code: 1006</pre></body></html>'
+    _expect(_response(body=body), "cloudflare", "ip_ban", "1006")
+
+
+def test_large_captcha_in_a_browser() -> None:
+    """DataDome and PerimeterX checks count in a browser whatever their size."""
+    filler = f"<style>{'a{b:c}' * 4000}</style>"
+    datadome = "<script>var dd={'rt':'c','host':'geo.captcha-delivery.com'}</script>"
+    human = "<title>Access to this page has been denied</title><div id='px-captcha'></div>"
+    for body, vendor in ((datadome, "datadome"), (human, "perimeterx")):
+        _expect(_response(body=f"<html>{body}{filler}</html>"), vendor, "captcha")
 
 
 def test_large_challenge_in_a_browser() -> None:
