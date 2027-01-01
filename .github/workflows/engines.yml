@@ -1,0 +1,73 @@
+name: Engines
+
+# Installs the newest version of every engine and checks that it still works.
+# The weekly run finds a broken engine update before users do.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+  push:
+    branches: ["feat/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engines-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Checks on ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.13" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv venv --python ${{ matrix.python }}
+      - name: Install the newest engines
+        run: uv pip install --upgrade ".[all]"
+      - run: uv pip list
+      - run: |
+          for file in test_core.py test_detect.py test_client.py test_camoucat.py; do
+            echo "== $file"
+            uv run --no-sync python "$file"
+          done
+
+  server:
+    name: Server test, ${{ matrix.engine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [smart, seleniumbase, scrapling, camoucat, curl_cffi]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv venv --python 3.13
+      - name: Install the newest engines
+        run: uv pip install --upgrade ".[all]"
+      - name: Show the machine
+        run: |
+          uv pip list | grep -iE "curl|wreq|scrapling|seleniumbase|patchright"
+          google-chrome --version
+          which Xvfb || sudo apt-get install -y xvfb
+          echo "DISPLAY=[$DISPLAY]"
+          df -h / | tail -1
+      - name: Install Camoucat in its own environment
+        if: matrix.engine == 'camoucat' || matrix.engine == 'smart'
+        run: uv run --no-sync python -m StealthPlex install camoucat
+      - run: uv run --no-sync python -m StealthPlex status
+      - name: Test on public Cloudflare test pages
+        run: uv run --no-sync python test_server.py ${{ matrix.engine }}
