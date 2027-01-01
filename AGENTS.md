@@ -93,15 +93,18 @@ StealthPlex/                         # repo root
     session.py / cookies.py     # cookies per site, earned passes
     identity.py                 # Cookie, Identity (browser that earned a pass)
     browsers.py                 # Chrome lookup, Xvfb, browser thread
+    processes.py                # worker processes: time limit, kill the whole tree
     install.py / __main__.py    # python -m StealthPlex install|status
     engines/
       curl_cffi/                  # proxy.py, proxy.pyi, engine.py, _docs.py
       wreq/
       cloudscraper/
+      scrapling/                # worker.py runs in its own process
       seleniumbase/
       camoucat/                 # worker.py runs in camoucat's own environment
   test_curl_cffi.py
   test_wreq.py
+  test_browsers.py            # fake browsers: time limits, nothing left running
 ```
 
 - `import StealthPlex` not `stealthplex` (Windows: never delete `stealthplex` folder — same path as `StealthPlex`)
@@ -115,6 +118,7 @@ StealthPlex/                         # repo root
 - Cookies always keep their domain; never send a cookie of one site to another
 - A pass works only with the same identity (user agent, client hints) and the same proxy
 - Never send a POST or PATCH again when it may have reached the site
+- `browser_timeout` is shared by all browsers of one request; every browser has a hard limit
 - Proxy user and password never appear in logs, errors or process arguments
 - Upstream kwargs via handle only
 
@@ -137,6 +141,7 @@ uv sync --extra cloudscraper && uv run test_cloudscraper.py
 uv sync --extra scrapling && uv run test_scrapling.py
 uv sync --extra seleniumbase && uv run test_seleniumbase.py
 uv sync --extra all && uv run test_core.py && uv run test_detect.py && uv run test_client.py
+uv run test_browsers.py && uv run test_camoucat.py
 uv run test_server.py            # live, public Cloudflare test pages
 uv lock --upgrade
 ```

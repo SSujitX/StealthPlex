@@ -120,3 +120,7 @@ In `Fetch()`, `scrapling` is the second browser. It runs when a site asks for a 
 (pass `solve_cloudflare=False` to skip), and the pass it earns is reused by the fast HTTP
 engines. On a Linux server it opens its window on a virtual screen (Xvfb) when there is one,
 and runs headless otherwise.
+
+Here Scrapling runs in its own process with a time limit, so a page that never finishes
+loading cannot hang your program and no browser stays behind. `Response.handle` is therefore
+`None`. For Scrapling's own response object, use `Fetch(engine="scrapling")`.
