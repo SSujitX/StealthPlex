@@ -110,7 +110,7 @@ StealthPlex/                         # repo root
 ```
 
 - `import StealthPlex` not `stealthplex` (Windows: never delete `stealthplex` folder — same path as `StealthPlex`)
-- Hatch: `packages = ["StealthPlex"]`; stubs `*.pyi` included
+- Built with `uv_build`: `module-name = "StealthPlex"`, `module-root = ""`; stubs `*.pyi` included
 
 ## Implementation
 
@@ -130,6 +130,15 @@ StealthPlex/                         # repo root
 - Use conventional prefixes: `feat:`, `fix:`, `docs:`, `test:`, `chore:`, etc.
 - **Never** add `Co-authored-by: Cursor <cursoragent@cursor.com>` (or any Cursor co-author trailer) to commit messages.
 - Do not add other agent/tool co-author lines unless the user explicitly requests them.
+
+## Release
+
+- GitHub → Actions → Release → Run workflow → bump `patch`, `minor`, `major` or `current`
+- `dry_run` tries every step and publishes nothing
+- The version lives in `pyproject.toml` only; the workflow raises it, commits and tags `vX.Y.Z`
+- PyPI trusts the workflow file, no token: never rename `.github/workflows/pypi-publish.yml`
+- Release notes come from the commit messages, so every subject must make sense to users
+- Stopped half way, tag already pushed: run it again with `current`
 
 ## Code style
 
