@@ -1,36 +1,24 @@
 from __future__ import annotations
 
+from StealthPlex.browsers import without_display
+from StealthPlex.detect import detect_block
 from StealthPlex.response import Response
-from StealthPlex.types import DEFAULT_FALLBACK, EngineId
-
-_BLOCKED = frozenset({401, 403, 429, 503})
-
-_BLOCKED_BODY = (
-    "cf-browser-verification",
-    "cloudflare challenge",
-    "cloudflare ray id",
-    "just a moment",
-    "attention required",
-    "access denied",
-    "verify you are human",
-)
-
-_BLOCKED_URL = (
-    "/cdn-cgi/challenge-platform/",
-    "__cf_chl",
-    "error_code=403",
-)
+from StealthPlex.types import BROWSER_ENGINES, DEFAULT_FALLBACK, EngineId
 
 
 def should_escalate(response: Response) -> bool:
-    """True if response looks blocked."""
-    if response.status_code in _BLOCKED:
-        return True
-    body = response.text.lower()
-    url = response.url.lower()
-    if any(p in url for p in _BLOCKED_URL):
-        return True
-    return any(m in body for m in _BLOCKED_BODY)
+    """True if response is a block page that another engine may get past."""
+    block = detect_block(response)
+    return block is not None and block.next_step in ("browser", "next_engine")
+
+
+def default_order() -> tuple[EngineId, ...]:
+    """Default engine order; Camoucat leads the browsers on a server without a screen."""
+    if not without_display():
+        return DEFAULT_FALLBACK
+    fast = tuple(e for e in DEFAULT_FALLBACK if e not in BROWSER_ENGINES)
+    rest = tuple(e for e in DEFAULT_FALLBACK if e in BROWSER_ENGINES and e != "camoucat")
+    return (*fast, "camoucat", *rest)
 
 
 def resolve_fallback_chain(
@@ -43,7 +31,7 @@ def resolve_fallback_chain(
     if explicit is not None:
         source = tuple(explicit)
     elif use_default:
-        source = DEFAULT_FALLBACK
+        source = default_order()
     else:
         return ()
     ok = set(installed)

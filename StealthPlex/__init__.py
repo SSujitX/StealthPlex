@@ -1,3 +1,5 @@
+from StealthPlex.blocks import Block
+from StealthPlex.engines.camoucat import CamoucatProxy
 from StealthPlex.engines.cloudscraper import CloudscraperProxy
 from StealthPlex.engines.curl_cffi import CurlCffiProxy
 from StealthPlex.engines.seleniumbase import SeleniumBaseProxy
@@ -38,6 +40,11 @@ def seleniumbase_fetch() -> SeleniumBaseProxy:
     return Fetch(engine="seleniumbase")
 
 
+def camoucat_fetch() -> CamoucatProxy:
+    """Return camoucat proxy; same as ``Fetch(engine=\"camoucat\")``."""
+    return Fetch(engine="camoucat")
+
+
 def scrapling_fetch() -> ScraplingProxy:
     """Return scrapling proxy; same as ``Fetch(engine=\"scrapling\")``."""
     return Fetch(engine="scrapling")
@@ -45,6 +52,8 @@ def scrapling_fetch() -> ScraplingProxy:
 
 __all__ = [
     "DEFAULT_FALLBACK",
+    "Block",
+    "CamoucatProxy",
     "CloudscraperProxy",
     "CurlCffiProxy",
     "FallbackClient",
@@ -61,6 +70,7 @@ __all__ = [
     "SeleniumBaseProxy",
     "ScraplingProxy",
     "WreqProxy",
+    "camoucat_fetch",
     "cloudscraper_fetch",
     "seleniumbase_fetch",
     "scrapling_fetch",

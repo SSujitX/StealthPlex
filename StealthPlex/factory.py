@@ -2,15 +2,25 @@ from __future__ import annotations
 
 from typing import Any, Literal, overload
 
+from StealthPlex.engines.camoucat import CamoucatProxy
 from StealthPlex.engines.cloudscraper import CloudscraperProxy
 from StealthPlex.engines.curl_cffi import CurlCffiProxy
 from StealthPlex.engines.docs import apply_fetch_doc
-from StealthPlex.engines.seleniumbase import SeleniumBaseProxy
 from StealthPlex.engines.scrapling import ScraplingProxy
+from StealthPlex.engines.seleniumbase import SeleniumBaseProxy
 from StealthPlex.engines.wreq import WreqProxy
 from StealthPlex.exceptions import EngineNotImplemented, EngineUnavailable, FetchConfigError
 from StealthPlex.fallback_client import FallbackClient
 from StealthPlex.types import EngineId
+
+_PROXIES: dict[str, type[Any]] = {
+    "curl_cffi": CurlCffiProxy,
+    "wreq": WreqProxy,
+    "cloudscraper": CloudscraperProxy,
+    "seleniumbase": SeleniumBaseProxy,
+    "scrapling": ScraplingProxy,
+    "camoucat": CamoucatProxy,
+}
 
 
 @overload
@@ -34,10 +44,17 @@ def Fetch(*, engine: Literal["scrapling"]) -> ScraplingProxy: ...
 
 
 @overload
+def Fetch(*, engine: Literal["camoucat"]) -> CamoucatProxy: ...
+
+
+@overload
 def Fetch(
     *,
     engine: None = None,
     fallback: list[EngineId] | None = None,
+    proxy: str | None = None,
+    headless: bool | None = None,
+    browser_timeout: float = 60.0,
 ) -> FallbackClient: ...
 
 
@@ -45,85 +62,38 @@ def Fetch(
     *,
     engine: EngineId | None = None,
     fallback: list[EngineId] | None = None,
-) -> (
-    CurlCffiProxy
-    | WreqProxy
-    | CloudscraperProxy
-    | SeleniumBaseProxy
-    | ScraplingProxy
-    | FallbackClient
-    | Any
-):
+    proxy: str | None = None,
+    headless: bool | None = None,
+    browser_timeout: float = 60.0,
+) -> Any:
     """Create a stealth fetch handle.
 
-    - ``Fetch()`` — auto-stealth fallback chain (curl_cffi → wreq →
-      cloudscraper → scrapling → seleniumbase). Tries each engine
-      serially until one bypasses. Returns StealthPlex ``Response``.
+    - ``Fetch()`` — fast HTTP first; a browser starts only when the site asks for one,
+      and the pass it earns is reused. Returns StealthPlex ``Response``.
     - ``Fetch(engine="curl_cffi")`` — bind one upstream library's full API.
-    - ``Fetch(fallback=["wreq", "curl_cffi"])`` — custom engine order.
+    - ``Fetch(fallback=["wreq", "seleniumbase"])`` — custom engine order.
 
+    ``proxy``, ``headless`` and ``browser_timeout`` belong to the client, not to ``engine=``.
     ``engine=`` and ``fallback=`` are mutually exclusive.
     """
     if engine is not None and fallback is not None:
         raise FetchConfigError("pass engine= or fallback=, not both")
     if isinstance(fallback, bool):
-        raise FetchConfigError(
-            "call Fetch() for the default fallback or pass fallback=[...]"
+        raise FetchConfigError("call Fetch() for the default fallback or pass fallback=[...]")
+    if engine is None:
+        return FallbackClient(
+            fallback=fallback, proxy=proxy, headless=headless, browser_timeout=browser_timeout
         )
-
-    # --- Bound engine mode ---
-    if engine == "curl_cffi":
-        try:
-            proxy = CurlCffiProxy()
-        except ImportError as exc:
-            raise EngineUnavailable("curl_cffi", "see README.md for install") from exc
-        apply_fetch_doc(proxy, engine)
-        if not proxy.installed():
-            raise EngineUnavailable("curl_cffi", "see README.md for install")
-        return proxy
-
-    if engine == "wreq":
-        try:
-            proxy = WreqProxy()
-        except ImportError as exc:
-            raise EngineUnavailable("wreq", "see README.md for install") from exc
-        apply_fetch_doc(proxy, engine)
-        if not proxy.installed():
-            raise EngineUnavailable("wreq", "see README.md for install")
-        return proxy
-
-    if engine == "cloudscraper":
-        try:
-            proxy = CloudscraperProxy()
-        except ImportError as exc:
-            raise EngineUnavailable("cloudscraper", "see README.md for install") from exc
-        apply_fetch_doc(proxy, engine)
-        if not proxy.installed():
-            raise EngineUnavailable("cloudscraper", "see README.md for install")
-        return proxy
-
-    if engine == "seleniumbase":
-        try:
-            proxy = SeleniumBaseProxy()
-        except ImportError as exc:
-            raise EngineUnavailable("seleniumbase", "see README.md for install") from exc
-        apply_fetch_doc(proxy, engine)
-        if not proxy.installed():
-            raise EngineUnavailable("seleniumbase", "see README.md for install")
-        return proxy
-
-    if engine == "scrapling":
-        try:
-            proxy = ScraplingProxy()
-        except ImportError as exc:
-            raise EngineUnavailable("scrapling", "see README.md for install") from exc
-        apply_fetch_doc(proxy, engine)
-        if not proxy.installed():
-            raise EngineUnavailable("scrapling", "see README.md for install")
-        return proxy
-
-    if engine is not None:
+    if proxy is not None or headless is not None:
+        raise FetchConfigError("with engine=, pass proxy and headless to the engine's own calls")
+    if engine not in _PROXIES:
         raise EngineNotImplemented(engine)
 
-    # --- Stealth fallback mode (default when no engine given) ---
-    return FallbackClient(fallback=fallback)
+    try:
+        handle = _PROXIES[engine]()
+    except ImportError as exc:
+        raise EngineUnavailable(engine, "see README.md for install") from exc
+    apply_fetch_doc(handle, engine)
+    if not handle.installed():
+        raise EngineUnavailable(engine, "see README.md for install")
+    return handle

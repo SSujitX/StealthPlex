@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 import StealthPlex.factory as factory
+import StealthPlex.fallback as fallback
 from StealthPlex import Fetch
 from StealthPlex.exceptions import EngineUnavailable, FetchConfigError
 from StealthPlex.fallback import should_escalate
 from StealthPlex.fallback_client import FallbackClient
 from StealthPlex.response import Response
+from StealthPlex.types import DEFAULT_FALLBACK
 
 
 def _response(
@@ -55,8 +57,8 @@ class _MissingCurlCffiProxy:
 
 def test_missing_extra_error() -> None:
     """Missing bound-engine imports become EngineUnavailable."""
-    original: Any = factory.CurlCffiProxy
-    factory.CurlCffiProxy = _MissingCurlCffiProxy
+    original: Any = factory._PROXIES["curl_cffi"]
+    factory._PROXIES["curl_cffi"] = _MissingCurlCffiProxy
     try:
         factory.Fetch(engine="curl_cffi")
     except EngineUnavailable as exc:
@@ -64,7 +66,7 @@ def test_missing_extra_error() -> None:
     else:
         raise AssertionError("missing curl_cffi should raise EngineUnavailable")
     finally:
-        factory.CurlCffiProxy = original
+        factory._PROXIES["curl_cffi"] = original
 
 
 def test_block_heuristic_ignores_normal_pages() -> None:
@@ -74,15 +76,32 @@ def test_block_heuristic_ignores_normal_pages() -> None:
         _response(text="Sign in to the monthly coding challenge.")
     )
     assert not should_escalate(_response(url="https://example.test/login"))
+    assert not should_escalate(_response(text="Cloudflare Ray ID: abc123"))
+    assert not should_escalate(_response(text="How to fix an access denied error"))
 
 
 def test_block_heuristic_keeps_specific_signals() -> None:
     """Specific anti-bot signals still escalate."""
     assert should_escalate(_response(status_code=403))
-    assert should_escalate(_response(text="Cloudflare Ray ID: abc123"))
-    assert should_escalate(
-        _response(url="https://example.test/cdn-cgi/challenge-platform/x")
-    )
+    assert should_escalate(_response(status_code=403, text="window._cf_chl_opt = {};"))
+
+
+def test_no_engine_can_lift_an_ip_ban() -> None:
+    """An IP ban or a rate limit does not start more engines."""
+    assert not should_escalate(_response(status_code=403, text="error code: 1006"))
+    assert not should_escalate(_response(status_code=429))
+
+
+def test_camoucat_leads_on_a_server() -> None:
+    """Without a screen Camoucat is the first browser, fast HTTP still comes first."""
+    original: Any = fallback.without_display
+    try:
+        fallback.without_display = lambda: True
+        assert fallback.default_order()[:3] == ("curl_cffi", "wreq", "camoucat")
+        fallback.without_display = lambda: False
+        assert fallback.default_order() == DEFAULT_FALLBACK
+    finally:
+        fallback.without_display = original
 
 
 def main() -> None:
@@ -92,6 +111,8 @@ def main() -> None:
     test_missing_extra_error()
     test_block_heuristic_ignores_normal_pages()
     test_block_heuristic_keeps_specific_signals()
+    test_no_engine_can_lift_an_ip_ban()
+    test_camoucat_leads_on_a_server()
     print("Core checks passed.")
 
 
