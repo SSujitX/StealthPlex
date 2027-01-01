@@ -858,16 +858,24 @@ _LEAVES_PROCESSES = r"""
 import json, os, subprocess, sys, tempfile, time
 job = json.loads(sys.stdin.read())
 note = job["note"]
-sleeper = "import time; time.sleep(60)"
-if job["middle"]:
+# Like a browser, it goes on writing its files until it is stopped.
+sleeper = (
+    "import os, sys, time\nend = time.time() + 60\nwhile time.time() < end:\n"
+    "    try:\n        os.makedirs(sys.argv[1], exist_ok=True)\n"
+    "    except OSError:\n        pass\n    time.sleep(0.02)"
+)
+profile = os.path.join(os.getcwd(), "browser")
+if job["middle"] == "gone":
     # The middle process ends at once, so its child has no living parent.
     code = (
         "import subprocess, sys; child = subprocess.Popen([sys.executable, '-c', "
-        f"{sleeper!r}]); open({note!r}, 'w').write(str(child.pid))"
+        f"{sleeper!r}, {profile!r}]); open({note!r}, 'w').write(str(child.pid))"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
 else:
-    child = subprocess.Popen([sys.executable, "-c", sleeper])
+    # Playwright starts browsers in a session of their own.
+    own = job["middle"] == "own session"
+    child = subprocess.Popen([sys.executable, "-c", sleeper, profile], start_new_session=own)
     open(note, "w").write(str(child.pid))
 with open(os.path.join(tempfile.mkdtemp(), "profile"), "w") as file:
     file.write("x")
@@ -887,7 +895,7 @@ def test_worker_leaves_nothing_behind() -> None:
         script = _write_script(Path(tmp), "leaves.py", _LEAVES_PROCESSES)
         before = set(os.listdir("."))
         for end in ("result", "crash", "hang"):
-            for middle in (False, True):
+            for middle in ("", "gone", "own session"):
                 note = Path(tmp) / f"{end}{middle}"
                 folder = tempfile.mkdtemp()
                 job = {"note": str(note), "middle": middle, "end": end}
@@ -905,12 +913,12 @@ def test_worker_leaves_nothing_behind() -> None:
                         assert names == [os.path.basename(folder)] * 2, names
                 # The child keeps the output of the worker open for a minute.
                 assert time.monotonic() - start < 15.0, (end, middle)
-                assert not os.path.exists(folder), (end, middle)
                 child = int(note.read_text(encoding="utf-8"))
                 deadline = time.monotonic() + 3.0
                 while _pid_alive(child) and not _is_zombie(child):
                     assert time.monotonic() < deadline, f"{end} {middle}: {child} still runs"
                     time.sleep(0.05)
+                assert not os.path.exists(folder), (end, middle)
         assert set(os.listdir(".")) == before
 
 
