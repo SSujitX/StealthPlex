@@ -107,11 +107,8 @@ asyncio.run(main())
 
 ## 3. Fallback Client Integration
 
-In the default `Fetch()` fallback chain, `seleniumbase` is the final engine
-(Layer 4). Because browser automation is heavy and resource-intensive,
-StealthPlex only falls back to `seleniumbase` when all other engines fail.
-During fallback requests it uses the same UC/CDP flow as above:
-`activate_cdp_mode(url)`, wait, `solve_captcha()` (default on; pass
-`solve_captcha=False` to skip), wait again, then return page HTML. On Linux,
-Xvfb is enabled automatically when headed display is unavailable.
-
+In `Fetch()`, `seleniumbase` is the first browser. It runs only when a site asks for a
+browser, such as for a Cloudflare challenge. It starts Chrome in direct CDP mode, without a
+WebDriver, waits for the challenge and calls `solve_captcha()` (pass `solve_captcha=False` to
+skip). The pass it earns is reused by the fast HTTP engines. On a Linux server it opens its
+window on a virtual screen (Xvfb) when there is one, and runs headless otherwise.

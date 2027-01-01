@@ -85,6 +85,6 @@ ws = fetch.WebSocket("wss://example.com/socket")
 
 ## 3. Fallback Client Integration
 
-In the default `Fetch()` fallback chain, `curl_cffi` is the first engine tried.
-It maintains cookie consistency across transitions and impersonates a Chrome
-browser.
+In `Fetch()`, `curl_cffi` is the first engine for every request. It looks like Chrome to
+the site. When a browser has earned a pass for a site, `curl_cffi` sends the same user agent
+and client hints as that browser, because the pass works only with them.

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from StealthPlex.cookies import cookie_jar, cookies_from_browser
+from StealthPlex.engines.base import BROWSER_OPTIONS, is_importable, merge_identity
+from StealthPlex.identity import Cookie, Identity
 from StealthPlex.response import Response
-from StealthPlex.types import EngineId
+from StealthPlex.types import EngineId, EngineKind
 
 if TYPE_CHECKING:
     from requests import Response as RequestsResponse
@@ -51,6 +54,7 @@ def response_from_cloudscraper(
         engine=engine,
         handle=upstream,
         attempts=attempts,
+        cookie_list=cookies_from_browser(upstream.cookies),
     )
 
 
@@ -70,12 +74,14 @@ class CloudscraperEngine:
             self._scraper = _cloudscraper_cls().create_scraper()
         return self._scraper
 
+    @property
+    def kind(self) -> EngineKind:
+        """Return engine kind http."""
+        return "http"
+
     def installed(self) -> bool:
-        try:
-            _cloudscraper_cls()
-        except ImportError:
-            return False
-        return True
+        """Return True when cloudscraper package is installed."""
+        return is_importable("cloudscraper")
 
     def request(
         self,
@@ -88,14 +94,20 @@ class CloudscraperEngine:
         data: Any = None,
         json: Any = None,
         timeout: float | None = None,
+        proxy: str | None = None,
+        cookie_list: tuple[Cookie, ...] = (),
+        identity: Identity | None = None,
         **kwargs: Any,
     ) -> Response:
         """Perform HTTP request via cloudscraper CloudScraper session."""
-        req_kwargs: dict[str, Any] = dict(kwargs)
+        skip = BROWSER_OPTIONS | {"stream"}
+        req_kwargs: dict[str, Any] = {k: v for k, v in kwargs.items() if k not in skip}
+        headers = merge_identity(headers, identity)
         if headers is not None:
             req_kwargs["headers"] = headers
-        if cookies is not None:
-            req_kwargs["cookies"] = cookies
+        if proxy is not None:
+            req_kwargs["proxies"] = {"http": proxy, "https": proxy}
+        req_kwargs["cookies"] = cookie_jar(url, cookies, cookie_list)
         if params is not None:
             req_kwargs["params"] = params
         if data is not None:

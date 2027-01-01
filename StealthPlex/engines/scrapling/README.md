@@ -17,7 +17,8 @@ uv sync --extra scrapling
 ```
 
 > [!NOTE]
-> On first run, Scrapling will automatically download and install its browser binaries if they are missing on your system.
+> Scrapling uses Google Chrome when it is installed. Without Chrome, install its own browser once:
+> `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request.
 
 ---
 
@@ -114,8 +115,8 @@ spider.start()
 
 ## 3. Fallback Client Integration
 
-In the default `Fetch()` fallback chain, `scrapling` is the fourth engine tried.
-If simple requests, TLS impersonation, and script-based bypasses fail,
-StealthPlex escalates to `scrapling` to spin up a stealthy headed browser
-(using xvfb-run or Xvfb on Linux for background execution), execute
-JavaScript, and bypass Turnstile challenges.
+In `Fetch()`, `scrapling` is the second browser. It runs when a site asks for a browser and
+`seleniumbase` is missing or did not pass the challenge. It solves Cloudflare by default
+(pass `solve_cloudflare=False` to skip), and the pass it earns is reused by the fast HTTP
+engines. On a Linux server it opens its window on a virtual screen (Xvfb) when there is one,
+and runs headless otherwise.

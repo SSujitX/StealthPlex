@@ -63,7 +63,9 @@ print("Cookies:", cookie_str)
 
 ## 3. Fallback Client Integration
 
-In the default `Fetch()` fallback chain, `cloudscraper` is the third engine
-tried. Since it relies on Requests, it carries session context and solves basic
-Cloudflare challenges without spawning full browser instances, offering a
-faster alternative to headless browsers.
+`cloudscraper` is not part of the default `Fetch()` order: its last PyPI release is from 2023
+and it was made for Cloudflare's older challenges. To use it anyway, name it yourself:
+
+```python
+fetch = Fetch(fallback=["curl_cffi", "cloudscraper"])
+```

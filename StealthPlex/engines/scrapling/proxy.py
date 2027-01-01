@@ -20,9 +20,6 @@ class ScraplingProxy:
 
     def __init__(self) -> None:
         """Bind scrapling API; requires StealthPlex[scrapling]."""
-        from StealthPlex.engines.scrapling.engine import _ensure_dependencies
-
-        _ensure_dependencies()
         mod = _pkg()
         import scrapling.fetchers
         import scrapling.spiders

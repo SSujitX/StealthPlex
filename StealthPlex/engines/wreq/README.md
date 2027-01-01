@@ -78,6 +78,5 @@ finally:
 
 ## 3. Fallback Client Integration
 
-When using the default `Fetch()` fallback chain, StealthPlex tries `wreq` after
-`curl_cffi`. It performs a fast, lightweight HTTP request using a default
-browser profile, escaping basic bot/fingerprinting hurdles.
+In `Fetch()`, `wreq` is the second fast HTTP engine. It runs when `curl_cffi` is missing or
+the site refuses it. It also sends the identity of the browser that earned a pass.

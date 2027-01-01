@@ -2,8 +2,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from StealthPlex.browsers import has_chrome, run_in_thread, virtual_display, with_params
+from StealthPlex.cookies import cookies_from_browser, request_cookies
+from StealthPlex.engines.base import is_importable
+from StealthPlex.exceptions import EngineUnavailable
+from StealthPlex.identity import Cookie, Identity
 from StealthPlex.response import Response
-from StealthPlex.types import EngineId
+from StealthPlex.types import EngineId, EngineKind
 
 if TYPE_CHECKING:
     from scrapling.engines.toolbelt.custom import Response as ScraplingResponse
@@ -16,47 +21,12 @@ def _import_stealthy_fetcher() -> Any:
     return StealthyFetcher
 
 
-def _ensure_dependencies() -> None:
-    """Run scrapling browser install if not already installed."""
-    try:
-        import scrapling
-        from pathlib import Path
-
-        pkg_dir = Path(scrapling.__file__).parent
-        marker = pkg_dir / ".scrapling_dependencies_installed"
-        if not marker.exists():
-            from scrapling.cli import install
-
-            install.callback(force=False)
-    except Exception:
-        pass
-
-
 def _normalize_headers(headers: Any) -> dict[str, str]:
     """Convert headers mapping to plain str dict."""
     if headers is None:
         return {}
     if hasattr(headers, "items"):
         return {str(k): str(v) for k, v in headers.items()}
-    return {}
-
-
-def _normalize_cookies(cookies: Any) -> dict[str, str]:
-    """Extract and flatten cookie name/value pairs from various formats."""
-    if not cookies:
-        return {}
-    if isinstance(cookies, dict):
-        return {str(k): str(v) for k, v in cookies.items()}
-    if isinstance(cookies, (list, tuple)):
-        normalized: dict[str, str] = {}
-        for item in cookies:
-            if isinstance(item, dict):
-                if "name" in item and "value" in item:
-                    normalized[str(item["name"])] = str(item["value"])
-                else:
-                    for k, v in item.items():
-                        normalized[str(k)] = str(v)
-        return normalized
     return {}
 
 
@@ -68,6 +38,7 @@ def response_from_scrapling(
 ) -> Response:
     """Build StealthPlex Response from Scrapling Response."""
     content: bytes = upstream.body or b""
+    received = cookies_from_browser(upstream.cookies)
     encoding: str = getattr(upstream, "encoding", None) or "utf-8"
     try:
         text = content.decode(encoding, errors="replace")
@@ -79,11 +50,22 @@ def response_from_scrapling(
         content=content,
         text=text,
         url=str(upstream.url),
-        cookies=_normalize_cookies(upstream.cookies),
+        cookies={cookie.name: cookie.value for cookie in received},
         engine=engine,
         handle=upstream,
         attempts=attempts,
+        identity=_identity(upstream),
+        cookie_list=received,
     )
+
+
+def _identity(upstream: ScraplingResponse) -> Identity | None:
+    """Read the browser identity from the headers the browser really sent."""
+    sent = {k.lower(): v for k, v in _normalize_headers(upstream.request_headers).items()}
+    if "user-agent" not in sent:
+        return None
+    hints = {k: v for k, v in sent.items() if k.startswith("sec-ch-ua")}
+    return Identity(sent["user-agent"], hints)
 
 
 class ScraplingEngine:
@@ -94,13 +76,14 @@ class ScraplingEngine:
         """Return engine identifier scrapling."""
         return "scrapling"
 
+    @property
+    def kind(self) -> EngineKind:
+        """Return engine kind browser."""
+        return "browser"
+
     def installed(self) -> bool:
-        """Return True when scrapling package is installed."""
-        try:
-            _import_stealthy_fetcher()
-            return True
-        except ImportError:
-            return False
+        """Return True when scrapling and its browser driver are installed."""
+        return is_importable("scrapling") and is_importable("patchright")
 
     def request(
         self,
@@ -113,40 +96,53 @@ class ScraplingEngine:
         data: Any = None,
         json: Any = None,
         timeout: float | None = None,
+        proxy: str | None = None,
+        cookie_list: tuple[Cookie, ...] = (),
+        identity: Identity | None = None,
+        headless: bool | None = None,
+        solve_cloudflare: bool = True,
         **kwargs: Any,
     ) -> Response:
-        """Fetch URL via StealthyFetcher; browser-based — GET only."""
+        """Fetch URL via StealthyFetcher and solve Cloudflare; browser-based, GET only."""
         if method.upper() not in ("GET", "HEAD"):
             raise NotImplementedError(
                 f"scrapling is browser-based; {method.upper()} not supported"
             )
+        fetcher = _import_stealthy_fetcher()
+        options: dict[str, Any] = {
+            "solve_cloudflare": solve_cloudflare,
+            "real_chrome": has_chrome(),
+            "timeout": int((timeout or 60.0) * 1000),
+            "cookies": [_browser_cookie(c) for c in (*cookie_list, *request_cookies(url, cookies))],
+        }
+        if proxy is not None:
+            options["proxy"] = proxy
+        target = with_params(url, params)
 
-        _ensure_dependencies()
-        stealthy_fetcher = _import_stealthy_fetcher()
-        target = url
-        if params:
-            from urllib.parse import urlencode, urlparse, urlunparse
+        def fetch() -> Response:
+            with virtual_display() as visible:
+                hidden = headless if headless is not None else not visible
+                return response_from_scrapling(
+                    fetcher.fetch(target, headless=hidden, **options), attempts=(self.id,)
+                )
 
-            parsed = urlparse(url)
-            query = urlencode(params)
-            sep = "&" if parsed.query else ""
-            new_query = f"{parsed.query}{sep}{query}" if parsed.query else query
-            target = urlunparse(parsed._replace(query=new_query))
+        try:
+            return run_in_thread(fetch)
+        except Exception as exc:
+            if "Executable doesn't exist" in str(exc):
+                hint = "no browser found; install Google Chrome or run: "
+                raise EngineUnavailable(
+                    self.id, hint + "python -m StealthPlex install scrapling"
+                ) from exc
+            raise
 
-        fetch_kwargs: dict[str, Any] = dict(kwargs)
-        fetch_kwargs.pop("allow_redirects", None)
-        fetch_kwargs.pop("redirect", None)
-        fetch_kwargs.pop("stream", None)
-        if headers is not None:
-            fetch_kwargs["extra_headers"] = headers
-        if cookies is not None:
-            fetch_kwargs["cookies"] = [
-                {"name": str(k), "value": str(v), "url": target} for k, v in cookies.items()
-            ]
-        if timeout is not None:
-            fetch_kwargs["timeout"] = int(timeout * 1000)
 
-        fetch_kwargs.setdefault("headless", False)
-        fetch_kwargs.setdefault("block_images", True)
-        upstream = stealthy_fetcher.fetch(target, **fetch_kwargs)
-        return response_from_scrapling(upstream, attempts=(self.id,))
+def _browser_cookie(cookie: Cookie) -> dict[str, Any]:
+    """Convert a Cookie to the form Playwright based browsers take."""
+    return {
+        "name": cookie.name,
+        "value": cookie.value,
+        "domain": cookie.domain if cookie.host_only else f".{cookie.domain}",
+        "path": cookie.path,
+        "secure": cookie.secure,
+    }
