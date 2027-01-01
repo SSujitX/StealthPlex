@@ -12,21 +12,34 @@
 
 **Stealth web scraping when basic HTTP gets blocked** — Cloudflare (Turnstile, interstitial), Akamai, Imperva, Datadome, and similar bot walls.
 
-StealthPlex wraps the tools you'd reach for anyway — [wreq](https://github.com/0x676e67/wreq-python), [curl_cffi](https://github.com/lexiforest/curl_cffi), [cloudscraper](https://github.com/VeNoMouS/cloudscraper), [Scrapling](https://github.com/D4Vinci/Scrapling), and [SeleniumBase](https://github.com/seleniumbase/SeleniumBase) — behind a single `Fetch()` interface with **built-in stealth**: randomized browser fingerprints (User-Agent, Sec-CH-UA, Sec-Fetch-*, Accept-Language, Referer), automatic TLS/JA3 impersonation, and serial engine escalation from fast HTTP all the way to stealth browser UC/CDP automation (headed on Windows/macOS, auto-Xvfb on Linux).
+StealthPlex puts the best open-source tools behind one `Fetch()`: [curl_cffi](https://github.com/lexiforest/curl_cffi), [wreq](https://github.com/0x676e67/wreq-python), [SeleniumBase](https://github.com/seleniumbase/SeleniumBase), [Scrapling](https://github.com/D4Vinci/Scrapling) and [Camoucat](https://github.com/daijro/camoucat) (formerly Camoufox). It uses fast HTTP with a real browser fingerprint, and starts a browser only when the site asks for one.
 
 ```python
 from StealthPlex import Fetch
 
-# Zero config — stealth headers + serial engine fallback
 fetch = Fetch()
 resp = fetch.get("https://protected-site.com")
 print(resp.text)      # HTML
 print(resp.json())    # or JSON
-print(resp.engine)    # which engine bypassed
+print(resp.engine)    # which engine got the page
+print(resp.block)     # None, or why the site still refuses
 ```
 
-**Fallback chain:** curl_cffi → wreq → cloudscraper → scrapling → seleniumbase  
-Each request gets **randomized stealth fingerprints**. If one engine gets blocked, the next one takes over automatically.
+**How it picks an engine**
+
+1. The request goes out over fast HTTP (`curl_cffi`, then `wreq`).
+2. If the site blocks it, StealthPlex looks at *how*:
+
+| Block | `resp.block.kind` | What happens |
+|-------|-------------------|--------------|
+| Cloudflare check or another browser check | `challenge`, `captcha` | One browser passes it |
+| Request refused | `denied` | The next engine tries |
+| IP address banned | `ip_ban` | Returned at once: only another IP helps, see `proxy` |
+| Too many requests | `rate_limit` | Returned at once: wait `resp.block.retry_after` seconds |
+
+3. After a browser has passed the check, its cookie and identity are kept. Further requests to that site go over fast HTTP again, also `POST`. A browser needs about 10 to 30 seconds, a request with a kept pass well under one.
+
+Keep one `fetch` for many requests, otherwise every request has to pass the check again.
 
 ## Install
 
@@ -70,17 +83,6 @@ Using **pip**:
 pip install "StealthPlex[curl_cffi]"
 ```
 
-##### cloudscraper (Cloudflare Solver)
-Using **uv**:
-```bash
-uv add StealthPlex --extra cloudscraper
-```
-
-Using **pip**:
-```bash
-pip install "StealthPlex[cloudscraper]"
-```
-
 ##### scrapling (Playwright-based Stealth Browser)
 Using **uv**:
 ```bash
@@ -102,6 +104,22 @@ Using **pip**:
 ```bash
 pip install "StealthPlex[seleniumbase]"
 ```
+
+##### camoucat (Stealth Firefox for servers)
+Camoucat needs an older Playwright than Scrapling, so it gets its own environment. This command makes it and downloads the browser (about 1.75 GB, 6.5 GB of free space needed):
+```bash
+python -m StealthPlex install camoucat
+```
+
+##### cloudscraper (older, not in the default order)
+Its last release on PyPI is from 2023 and it does not pass today's Cloudflare checks. It still works with `Fetch(engine="cloudscraper")`:
+```bash
+pip install "StealthPlex[cloudscraper]"
+```
+
+#### Browsers
+
+SeleniumBase and Scrapling use the Google Chrome on your machine. Without Chrome, Scrapling can use its own Chromium: `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request. `python -m StealthPlex status` shows what is installed.
 
 #### Install multiple specific engines
 
@@ -137,15 +155,16 @@ pip install --upgrade --upgrade-strategy eager "StealthPlex[all]"
 |--------|-------|-------|----------|---------------|
 | `wreq` | `wreq` | L1 | [0x676e67/wreq-python](https://github.com/0x676e67/wreq-python) | [wreq Guide](StealthPlex/engines/wreq/README.md) |
 | `curl_cffi` | `curl_cffi` | L1 | [lexiforest/curl_cffi](https://github.com/lexiforest/curl_cffi) | [curl_cffi Guide](StealthPlex/engines/curl_cffi/README.md) |
-| `cloudscraper` | `cloudscraper` | L2 | [VeNoMouS/cloudscraper](https://github.com/VeNoMouS/cloudscraper) | [cloudscraper Guide](StealthPlex/engines/cloudscraper/README.md) |
+| `cloudscraper` (older) | `cloudscraper` | L2 | [VeNoMouS/cloudscraper](https://github.com/VeNoMouS/cloudscraper) | [cloudscraper Guide](StealthPlex/engines/cloudscraper/README.md) |
 | `scrapling` | `scrapling` | L3 | [D4Vinci/Scrapling](https://github.com/D4Vinci/Scrapling) | [scrapling Guide](StealthPlex/engines/scrapling/README.md) |
 | `seleniumbase` | `seleniumbase` | L4 | [seleniumbase/SeleniumBase](https://github.com/seleniumbase/SeleniumBase) | [seleniumbase Guide](StealthPlex/engines/seleniumbase/README.md) |
+| `camoucat` | own environment | L4 | [daijro/camoucat](https://github.com/daijro/camoucat) | [camoucat Guide](StealthPlex/engines/camoucat/README.md) |
 
 ---
 
-## Quick Start — Stealth Fallback (Default)
+## Quick Start
 
-Just call `Fetch()` — no engine needed. StealthPlex injects stealth headers and walks the engine chain serially until one bypasses.
+Just call `Fetch()`, no engine needed.
 
 ### Basic GET — Parse HTML or JSON
 
@@ -154,13 +173,12 @@ from StealthPlex import Fetch
 
 fetch = Fetch()
 
-# GET with full stealth headers auto-injected
 resp = fetch.get("https://httpbin.org/get")
 print(resp.status_code)
 print(resp.text)                           # raw HTML/text
 print(resp.json())                         # auto-parse JSON
 print(resp.engine)                         # "wreq", "curl_cffi", etc.
-print(resp.attempts)                       # ("wreq",) or ("wreq", "curl_cffi")
+print(resp.attempts)                       # ("curl_cffi",) or ("curl_cffi", "seleniumbase", "curl_cffi")
 print(resp.ok)                             # True if status < 400
 ```
 
@@ -231,11 +249,26 @@ print(resp.json())
 ```python
 from StealthPlex import Fetch
 
-# Only try these two engines in this order
-fetch = Fetch(fallback=["curl_cffi", "cloudscraper"])
+# Only use these two engines, in this order
+fetch = Fetch(fallback=["curl_cffi", "seleniumbase"])
 resp = fetch.get("https://example.com")
 print(resp.engine)
 ```
+
+### On a Server
+
+```python
+from StealthPlex import Fetch
+
+fetch = Fetch(proxy="http://user:password@host:port")
+resp = fetch.get("https://protected-site.com")
+if resp.block and resp.block.kind == "ip_ban":
+    print("this site refuses the IP address, use another proxy")
+```
+
+- **Browser:** a server has no screen. Install Camoucat, which needs none, or install Chrome and `Xvfb` (`sudo apt install xvfb`); StealthPlex starts `Xvfb` by itself.
+- **IP address:** many sites distrust data-center addresses, and no engine can change that. Use a proxy. The browser and the fast requests both go through it, because a pass only counts for the address that earned it. Use a proxy that keeps one address, not one that changes it on every request.
+- **Options:** `Fetch(headless=True)` always hides the browser, `headless=False` always shows it. `browser_timeout=60` is how long a browser may try. `timeout=` on a request counts for the fast engines only.
 
 ---
 
@@ -265,7 +298,7 @@ response = fetch.get("https://example.com", impersonate="chrome124")
 print(response.text)
 ```
 
-#### cloudscraper (Cloudflare Session Bypass)
+#### cloudscraper (older)
 ```python
 from StealthPlex import Fetch
 
@@ -301,11 +334,13 @@ with fetch.SB(uc=True) as sb:
 
 | Need | Use | Docs |
 |------|-----|------|
-| **Stealth auto-bypass (recommended)** | **`Fetch()`** | — |
+| **Pick the engine automatically (recommended)** | **`Fetch()`** | — |
+| Proxy for all engines | `Fetch(proxy="http://user:password@host:port")` | — |
 | Custom engine order | `Fetch(fallback=["wreq", "curl_cffi"])` | — |
 | Full [wreq](https://github.com/0x676e67/wreq-python) API | `Fetch(engine="wreq")` | [Guide](StealthPlex/engines/wreq/README.md) |
 | Full [curl_cffi](https://github.com/lexiforest/curl_cffi) API | `Fetch(engine="curl_cffi")` | [Guide](StealthPlex/engines/curl_cffi/README.md) |
 | Full [cloudscraper](https://github.com/VeNoMouS/cloudscraper) API | `Fetch(engine="cloudscraper")` | [Guide](StealthPlex/engines/cloudscraper/README.md) |
 | Adaptive fetch ([Scrapling](https://github.com/D4Vinci/Scrapling)) | `Fetch(engine="scrapling")` | [Guide](StealthPlex/engines/scrapling/README.md) |
 | Full [SeleniumBase](https://github.com/seleniumbase/SeleniumBase) API | `Fetch(engine="seleniumbase")` | [Guide](StealthPlex/engines/seleniumbase/README.md) |
-| Shortcuts | `curl_fetch()`, `wreq_fetch()`, `cloudscraper_fetch()`, `scrapling_fetch()`, `seleniumbase_fetch()` | — |
+| Full [Camoucat](https://github.com/daijro/camoucat) API (own environment) | `Fetch(engine="camoucat")` | [Guide](StealthPlex/engines/camoucat/README.md) |
+| Shortcuts | `curl_fetch()`, `wreq_fetch()`, `cloudscraper_fetch()`, `scrapling_fetch()`, `seleniumbase_fetch()`, `camoucat_fetch()` | — |

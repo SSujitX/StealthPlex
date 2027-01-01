@@ -14,7 +14,9 @@
 
 - **uv only** (`uv sync`, `uv add`, `uv run`, `uv lock`)
 - Python `>=3.11`; manual check `uv run test_*.py` (no pytest/ruff)
-- Extras: `uv sync --extra wreq|curl_cffi|cloudscraper|scrapling|seleniumbase|all`
+- Extras: `uv sync --extra wreq|curl_cffi|cloudscraper|scrapling|seleniumbase|camoucat|all`
+- `camoucat` conflicts with `scrapling` and `all` (other Playwright version); next to other
+  engines it runs in its own environment: `python -m StealthPlex install camoucat`
 
 ## Libraries
 
@@ -25,10 +27,12 @@
 | cloudscraper | `cloudscraper` | `cloudscraper` | L2 | https://github.com/VeNoMouS/cloudscraper |
 | scrapling | `scrapling` | `scrapling` | L3 | https://github.com/D4Vinci/Scrapling |
 | seleniumbase | `seleniumbase` | `seleniumbase` | L4 | https://github.com/seleniumbase/SeleniumBase |
+| camoucat | `camoucat` | `camoucat` | L4 | https://github.com/daijro/camoucat |
 
 - Core install has no engines; `Fetch(engine=...)` needs the matching extra
-- `DEFAULT_FALLBACK`: curl_cffi→wreq→cloudscraper→scrapling→seleniumbase
-  (installed only)
+- `DEFAULT_FALLBACK`: curl_cffi→wreq→seleniumbase→scrapling→camoucat (installed only);
+  on Linux without a screen camoucat is the first browser
+- cloudscraper is opt-in only: no PyPI release since 2023
 
 ## User API (two paths only)
 
@@ -48,8 +52,8 @@ fetch = Fetch(engine="cloudscraper")
 scraper = fetch.create_scraper(browser="chrome")
 scraper.get(url)
 
-# Multi-engine: StealthPlex Response + default fallback chain
-fetch = Fetch()
+# Smart client: fast HTTP first, browser only when the site asks for one
+fetch = Fetch()                        # also proxy=, headless=, browser_timeout=
 resp = fetch.get(url)                  # StealthPlex.response.Response
 ```
 
@@ -59,7 +63,7 @@ resp = fetch.get(url)                  # StealthPlex.response.Response
 | wreq 1:1 + IDE hints | `Fetch(engine="wreq")` |
 | cloudscraper 1:1 + IDE hints | `Fetch(engine="cloudscraper")` |
 | seleniumbase 1:1 + IDE hints | `Fetch(engine="seleniumbase")` |
-| Try next engine when blocked | `Fetch()` → StealthPlex `Response` |
+| Right engine picked by the kind of block | `Fetch()` → StealthPlex `Response` |
 | Custom fallback order | `Fetch(fallback=["wreq", "curl_cffi"])` |
 
 ## Engine handles
@@ -76,7 +80,7 @@ resp = fetch.get(url)                  # StealthPlex.response.Response
 - `Fetch(engine=...)` and `Fetch(fallback=...)` mutually exclusive
 - `Fetch()`: `DEFAULT_FALLBACK`, skip uninstalled
 - `fallback=[...]`: custom engine order only
-- Never auto `pip install` extras
+- Never auto `pip install` extras, never download a browser during a request
 
 ## Layout (no `src/` — package at repo root)
 
@@ -84,12 +88,18 @@ resp = fetch.get(url)                  # StealthPlex.response.Response
 StealthPlex/                         # repo root
   StealthPlex/                       # import StealthPlex (capital S and P)
     factory.py / factory.pyi      # Fetch()
-    fallback_client.py          # FallbackClient
+    fallback_client.py          # FallbackClient: picks the engine, reuses passes
+    detect.py / blocks.py       # which kind of block a response is
+    session.py / cookies.py     # cookies per site, earned passes
+    identity.py                 # Cookie, Identity (browser that earned a pass)
+    browsers.py                 # Chrome lookup, Xvfb, browser thread
+    install.py / __main__.py    # python -m StealthPlex install|status
     engines/
       curl_cffi/                  # proxy.py, proxy.pyi, engine.py, _docs.py
       wreq/
       cloudscraper/
       seleniumbase/
+      camoucat/                 # worker.py runs in camoucat's own environment
   test_curl_cffi.py
   test_wreq.py
 ```
@@ -101,7 +111,11 @@ StealthPlex/                         # repo root
 
 - `Fetch()` in `factory.py` with `@overload` per `EngineId`
 - `Engine` Protocol in `engines/base.py`; `*Engine` in `engines/*/engine.py`
-- `Response`: `status_code`, `headers`, `content`, `text`, `url`, `cookies`, `engine`, `attempts`, `handle`
+- `Response`: `status_code`, `headers`, `content`, `text`, `url`, `cookies`, `engine`, `attempts`, `handle`, `block`
+- Cookies always keep their domain; never send a cookie of one site to another
+- A pass works only with the same identity (user agent, client hints) and the same proxy
+- Never send a POST or PATCH again when it may have reached the site
+- Proxy user and password never appear in logs, errors or process arguments
 - Upstream kwargs via handle only
 
 ## Git commits
@@ -122,5 +136,7 @@ uv sync --extra wreq && uv run test_wreq.py
 uv sync --extra cloudscraper && uv run test_cloudscraper.py
 uv sync --extra scrapling && uv run test_scrapling.py
 uv sync --extra seleniumbase && uv run test_seleniumbase.py
+uv sync --extra all && uv run test_core.py && uv run test_detect.py && uv run test_client.py
+uv run test_server.py            # live, public Cloudflare test pages
 uv lock --upgrade
 ```
