@@ -85,3 +85,18 @@ jobs:
       - run: uv run --no-sync python -m StealthPlex status
       - name: Test on public Cloudflare test pages
         run: uv run --no-sync python test_server.py ${{ matrix.engine }}
+      - name: No browser process or file may stay behind
+        if: always()
+        run: |
+          sleep 3
+          if [ "$RUNNER_OS" = Windows ]; then
+            folder=$(cygpath "$TEMP")
+            left=$(tasklist | grep -iE "chrome|camoucat" || true)
+          else
+            folder=/tmp
+            left=$(ps -eo pid,ppid,etime,args | grep -iE "chrome|camoucat|Xvfb" | grep -v grep || true)
+          fi
+          files=$(ls -d "$folder"/{sp-,uc_,playwright,camoucat}* downloaded_files 2>/dev/null || true)
+          echo "processes: ${left:-none}" | cut -c1-300
+          echo "files: ${files:-none}"
+          [ -z "$left$files" ]
