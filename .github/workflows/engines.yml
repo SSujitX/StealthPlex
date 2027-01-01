@@ -39,9 +39,9 @@ jobs:
         run: uv pip install --upgrade ".[all]"
       - run: uv pip list
       - run: |
-          for file in test_core.py test_detect.py test_client.py test_browsers.py test_camoucat.py; do
-            echo "== $file"
-            uv run --no-sync python "$file"
+          for name in core detect client browsers camoucat; do
+            echo "== $name"
+            uv run --no-sync python "tests/test_$name.py"
           done
 
   server:
@@ -84,7 +84,7 @@ jobs:
         run: uv run --no-sync python -m StealthPlex install camoucat
       - run: uv run --no-sync python -m StealthPlex status
       - name: Test on public Cloudflare test pages
-        run: uv run --no-sync python test_server.py ${{ matrix.engine }}
+        run: uv run --no-sync python tests/test_server.py ${{ matrix.engine }}
       - name: No browser process or file may stay behind
         if: always()
         run: |

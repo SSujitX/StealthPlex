@@ -1,4 +1,4 @@
-"""Run: uv sync --extra scrapling && uv run test_scrapling.py"""
+"""Run: uv sync --extra scrapling && uv run tests/test_scrapling.py"""
 
 from __future__ import annotations
 

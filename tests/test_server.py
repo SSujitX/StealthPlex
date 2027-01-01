@@ -1,6 +1,6 @@
 """Live check on public Cloudflare test pages; made for a server, also runs on a PC.
 
-Run: uv run test_server.py [smart|seleniumbase|scrapling|camoucat|curl_cffi|wreq]
+Run: uv run tests/test_server.py [smart|seleniumbase|scrapling|camoucat|curl_cffi|wreq]
 """
 
 from __future__ import annotations

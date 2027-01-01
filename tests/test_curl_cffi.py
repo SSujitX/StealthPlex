@@ -1,4 +1,4 @@
-"""Run: uv sync --extra curl_cffi && uv run test_curl_cffi.py"""
+"""Run: uv sync --extra curl_cffi && uv run tests/test_curl_cffi.py"""
 
 from StealthPlex import Fetch
 from rich import print

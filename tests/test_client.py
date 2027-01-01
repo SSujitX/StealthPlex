@@ -1,4 +1,4 @@
-"""Checks the smart client with fake engines and a local server. Run: uv run test_client.py."""
+"""Checks the smart client with fake engines. Run: uv run tests/test_client.py."""
 
 from __future__ import annotations
 

@@ -273,7 +273,7 @@ Measured in January 2027 on GitHub's servers, without a proxy, on three public C
 | Windows | 6 of 6 | 12 to 21 s | 0.1 to 0.2 s |
 | Linux | none | - | - |
 
-On those Linux machines Cloudflare refused every browser we tried, also an ordinary Chrome and Firefox without any automation and with one real mouse click. Windows passed on the same machine and IP address. Other providers may behave differently, so measure yours: `python test_server.py smart` from this repository. When it fails on Linux, use a Windows server, or try a residential proxy (not measured yet).
+On those Linux machines Cloudflare refused every browser we tried, also an ordinary Chrome and Firefox without any automation and with one real mouse click. Windows passed on the same machine and IP address. Other providers may behave differently, so measure yours: `python tests/test_server.py smart` from this repository. When it fails on Linux, use a Windows server, or try a residential proxy (not measured yet).
 
 - **Browser:** a server has no screen. Install Camoucat, which needs none, or install Chrome and `Xvfb` (`sudo apt install xvfb`); StealthPlex starts `Xvfb` by itself.
 - **Docker:** start the container with `docker run --init`. Without it, ended browser processes stay in the process list as zombies.

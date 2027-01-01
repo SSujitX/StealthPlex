@@ -13,7 +13,7 @@
 ## Tooling
 
 - **uv only** (`uv sync`, `uv add`, `uv run`, `uv lock`)
-- Python `>=3.11`; manual check `uv run test_*.py` (no pytest/ruff)
+- Python `>=3.11`; manual check `uv run tests/test_*.py` (no pytest/ruff)
 - Extras: `uv sync --extra wreq|curl_cffi|cloudscraper|scrapling|seleniumbase|camoucat|all`
 - `camoucat` conflicts with `scrapling` and `all` (other Playwright version); next to other
   engines it runs in its own environment: `python -m StealthPlex install camoucat`
@@ -102,9 +102,11 @@ StealthPlex/                         # repo root
       scrapling/                # worker.py runs in its own process
       seleniumbase/             # worker.py runs in its own process
       camoucat/                 # worker.py runs in camoucat's own environment
-  test_curl_cffi.py
-  test_wreq.py
-  test_browsers.py            # fake browsers: time limits, nothing left running
+  tests/
+    test_curl_cffi.py           # one file per engine, live
+    test_core.py                # offline, also test_detect.py and test_client.py
+    test_browsers.py            # fake browsers: time limits, nothing left running
+    test_server.py              # live, public Cloudflare test pages
 ```
 
 - `import StealthPlex` not `stealthplex` (Windows: never delete `stealthplex` folder — same path as `StealthPlex`)
@@ -136,13 +138,14 @@ StealthPlex/                         # repo root
 ## Commands
 
 ```bash
-uv sync --extra curl_cffi && uv run test_curl_cffi.py
-uv sync --extra wreq && uv run test_wreq.py
-uv sync --extra cloudscraper && uv run test_cloudscraper.py
-uv sync --extra scrapling && uv run test_scrapling.py
-uv sync --extra seleniumbase && uv run test_seleniumbase.py
-uv sync --extra all && uv run test_core.py && uv run test_detect.py && uv run test_client.py
-uv run test_browsers.py && uv run test_camoucat.py
-uv run test_server.py            # live, public Cloudflare test pages
+uv sync --extra curl_cffi && uv run tests/test_curl_cffi.py
+uv sync --extra wreq && uv run tests/test_wreq.py
+uv sync --extra cloudscraper && uv run tests/test_cloudscraper.py
+uv sync --extra scrapling && uv run tests/test_scrapling.py
+uv sync --extra seleniumbase && uv run tests/test_seleniumbase.py
+uv sync --extra all && uv run tests/test_core.py
+uv run tests/test_detect.py && uv run tests/test_client.py
+uv run tests/test_browsers.py && uv run tests/test_camoucat.py
+uv run tests/test_server.py            # live, public Cloudflare test pages
 uv lock --upgrade
 ```

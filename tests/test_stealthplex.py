@@ -1,6 +1,6 @@
 """StealthPlex integration test — stealth fallback with all HTTP methods.
 
-Run: uv run test_stealthplex.py
+Run: uv run tests/test_stealthplex.py
 """
 
 from __future__ import annotations

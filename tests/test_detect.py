@@ -1,4 +1,4 @@
-"""Run: uv run test_detect.py."""
+"""Run: uv run tests/test_detect.py."""
 
 from __future__ import annotations
 

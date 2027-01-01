@@ -1,4 +1,4 @@
-"""Run: uv sync --extra wreq && uv run test_wreq.py"""
+"""Run: uv sync --extra wreq && uv run tests/test_wreq.py"""
 
 import asyncio
 

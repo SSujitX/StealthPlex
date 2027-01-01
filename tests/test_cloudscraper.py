@@ -1,4 +1,4 @@
-"""Run: uv sync --extra cloudscraper && uv run test_cloudscraper.py"""
+"""Run: uv sync --extra cloudscraper && uv run tests/test_cloudscraper.py"""
 
 from StealthPlex import Fetch
 
