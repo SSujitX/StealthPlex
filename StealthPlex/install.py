@@ -250,14 +250,17 @@ def install_scrapling(
     return 0
 
 
-def _dist_version(dist_name: str, module_name: str) -> tuple[bool, str | None]:
+def _dist_version(
+    dist_name: str, module_names: tuple[str, ...]
+) -> tuple[bool, str | None]:
     """Return (installed, version) quickly without importing the package."""
-    try:
-        present = find_spec(module_name) is not None
-    except (ImportError, ValueError):
-        present = False
-    if not present:
-        return False, None
+    for module_name in module_names:
+        try:
+            present = find_spec(module_name) is not None
+        except (ImportError, ValueError):
+            present = False
+        if not present:
+            return False, None
     try:
         return True, _metadata.version(dist_name)
     except _metadata.PackageNotFoundError:
@@ -267,20 +270,20 @@ def _dist_version(dist_name: str, module_name: str) -> tuple[bool, str | None]:
 def collect_status() -> list[EngineStatus]:
     """Gather fast install status for every StealthPlex engine."""
     specs = (
-        ("curl_cffi", "curl-cffi", "curl_cffi", "uv sync --extra curl_cffi"),
-        ("wreq", "wreq", "wreq", "uv sync --extra wreq"),
-        ("cloudscraper", "cloudscraper", "cloudscraper", "uv sync --extra cloudscraper"),
+        ("curl_cffi", "curl-cffi", ("curl_cffi",), "uv sync --extra curl_cffi"),
+        ("wreq", "wreq", ("wreq",), "uv sync --extra wreq"),
+        ("cloudscraper", "cloudscraper", ("cloudscraper",), "uv sync --extra cloudscraper"),
         (
             "scrapling",
             "scrapling",
-            "scrapling",
+            ("scrapling", "patchright"),
             "uv sync --extra scrapling && python -m StealthPlex install scrapling",
         ),
-        ("seleniumbase", "seleniumbase", "seleniumbase", "uv sync --extra seleniumbase"),
+        ("seleniumbase", "seleniumbase", ("seleniumbase",), "uv sync --extra seleniumbase"),
     )
     rows: list[EngineStatus] = []
-    for engine_id, dist_name, mod_name, cmd in specs:
-        ok, ver = _dist_version(dist_name, mod_name)
+    for engine_id, dist_name, mod_names, cmd in specs:
+        ok, ver = _dist_version(dist_name, mod_names)
         rows.append(EngineStatus(engine_id, ok, ver, cmd))
 
     camoucat_ver = current_env_camoucat_version() or managed_env_camoucat_version()

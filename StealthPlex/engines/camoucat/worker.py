@@ -114,7 +114,7 @@ def main() -> int:
         result = _run(json.loads(sys.stdin.buffer.read()))
     except Exception as exc:
         result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-    output.write(f"{RESULT_PREFIX}{json.dumps(result)}\n")
+    output.write(f"\n{RESULT_PREFIX}{json.dumps(result)}\n")
     output.flush()
     return 0 if result["ok"] else 1
 

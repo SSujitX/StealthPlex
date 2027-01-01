@@ -5,24 +5,21 @@ from __future__ import annotations
 import json as json_module
 import os
 import re
-import signal
-import subprocess
 import sys
-from contextlib import suppress
 from importlib import metadata as _metadata
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
 from StealthPlex.browsers import with_params
-from StealthPlex.cookies import cookies_from_browser, domain_matches, host_of, request_cookies
+from StealthPlex.cookies import cookie_matches, cookies_from_browser, request_cookies
 from StealthPlex.exceptions import EngineUnavailable, FetchError
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
+from StealthPlex.processes import run_worker
 from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
 
-RESULT_PREFIX = "STEALTHPLEX_RESULT "
 MIN_CAMOUCAT_VERSION: tuple[int, int] = (0, 5)
 MARKER_FILENAME = ".stealthplex_camoucat.json"
 START_TIME = 30.0
@@ -122,19 +119,6 @@ def resolve_camoucat_python() -> str | None:
     return None
 
 
-def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
-    """Stop the worker and every browser process it started."""
-    if sys.platform == "win32":
-        if process.poll() is None:
-            command = ["taskkill", "/PID", str(process.pid), "/T", "/F"]
-            with suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(command, capture_output=True, check=False, timeout=10)
-            process.kill()
-        return
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGKILL)
-
-
 def _job_cookies(url: str, cookies: dict[str, str] | None, known: tuple[Cookie, ...]) -> list[Any]:
     """Convert cookies to the form Playwright takes, each on its own domain."""
     found: list[dict[str, Any]] = []
@@ -196,6 +180,7 @@ class CamoucatEngine:
         cookie_list: tuple[Cookie, ...] = (),
         identity: Identity | None = None,
         headless: bool | str | None = None,
+        solve_captcha: bool = True,
         solve_cloudflare: bool = True,
         **kwargs: Any,
     ) -> Response:
@@ -207,13 +192,14 @@ class CamoucatEngine:
             raise EngineUnavailable("camoucat", "run: python -m StealthPlex install camoucat")
         target = with_params(url, params)
         seconds = timeout or 60.0
+        solve = solve_captcha and solve_cloudflare
         job = {
             "url": target,
             "proxy": proxy,
             "cookies": _job_cookies(url, cookies, cookie_list),
             "timeout": seconds,
             "headless": headless,
-            "solve": solve_cloudflare,
+            "solve": solve,
         }
         result = self._run_worker(python, job, seconds + self._start_time)
         if not result.get("ok"):
@@ -221,14 +207,13 @@ class CamoucatEngine:
         html = str(result["html"])
         final_url = str(result["url"])
         found = cookies_from_browser(result["cookies"])
-        host = host_of(final_url)
         return Response(
             status_code=int(result["status"]) or 200,
             headers=dict(result["headers"]),
             content=html.encode("utf-8", errors="replace"),
             text=html,
             url=final_url,
-            cookies={c.name: c.value for c in found if domain_matches(host, c.domain)},
+            cookies={c.name: c.value for c in found if cookie_matches(c, final_url)},
             engine=self.id,
             handle=None,
             attempts=(self.id,),
@@ -238,28 +223,11 @@ class CamoucatEngine:
 
     def _run_worker(self, python: str, job: dict[str, Any], limit: float) -> dict[str, Any]:
         """Run one job in the worker process; kills the whole process tree when it hangs."""
-        options: dict[str, Any] = (
-            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-            if sys.platform == "win32"
-            else {"start_new_session": True}
+        return run_worker(
+            self.id,
+            python,
+            self._worker_script,
+            job,
+            limit,
+            proxy=job.get("proxy"),
         )
-        with subprocess.Popen(
-            [python, str(self._worker_script)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            **options,
-        ) as process:
-            try:
-                output, errors = process.communicate(json_module.dumps(job).encode(), limit)
-            except subprocess.TimeoutExpired:
-                raise FetchError(f"camoucat timed out after {limit:.0f} s") from None
-            finally:
-                _kill_process_tree(process)
-        for line in reversed(output.decode("utf-8", errors="replace").splitlines()):
-            if line.startswith(RESULT_PREFIX):
-                with suppress(ValueError):
-                    return json_module.loads(line.removeprefix(RESULT_PREFIX))
-        detail = errors.decode("utf-8", errors="replace").strip()
-        detail = redact(detail, job["proxy"])[-400:]
-        raise FetchError(f"camoucat worker failed (exit {process.returncode}): {detail}")

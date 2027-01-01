@@ -304,11 +304,11 @@ def test_worker_success() -> None:
         assert isinstance(resp.identity, Identity)
         assert "Firefox/159.0" in resp.identity.user_agent
         assert resp.identity.family == "firefox"
-        assert resp.cookies == {"cf_clearance": "tok123", "sid": "abc"}
+        assert resp.cookies == {"cf_clearance": "tok123"}
         assert len(resp.cookie_list) == 2
         c0, c1 = resp.cookie_list
         assert c0.name == "cf_clearance" and not c0.host_only and c0.secure
-        assert c1.name == "sid" and c1.host_only and c1.expires is None
+        assert c1.name == "sid" and c1.host_only and c1.path == "/app" and c1.expires is None
 
 
 def test_worker_persistent_challenge() -> None:

@@ -5,10 +5,12 @@ import os
 import time
 from contextlib import suppress
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from StealthPlex.browsers import run_in_thread, virtual_display, with_params
-from StealthPlex.cookies import cookies_from_browser, host_of, request_cookies
+from StealthPlex.cookies import cookie_matches, cookies_from_browser, request_cookies
 from StealthPlex.engines.base import is_importable
+from StealthPlex.exceptions import FetchError
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
@@ -18,6 +20,47 @@ _BRANDS_JS = "JSON.stringify(navigator.userAgentData || null)"
 _STATUS_JS = (
     "(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0"
 )
+_READY_STATES = ("interactive", "complete")
+_BAD_CRED_CHARS = frozenset(':@\"\\\r\n')
+
+
+def _proxy_options(proxy: str) -> dict[str, Any]:
+    """Translate a proxy URL into the options seleniumbase cdp_util supports."""
+    try:
+        parts = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+        port = parts.port
+    except ValueError:
+        raise FetchError("seleniumbase received an invalid proxy URL") from None
+    scheme = parts.scheme.lower()
+    if scheme == "socks5h":
+        scheme = "socks5"
+    if scheme not in ("http", "https", "socks5"):
+        raise FetchError(f"seleniumbase does not support {scheme!r} proxies")
+    host = parts.hostname
+    if not host or port is None:
+        raise FetchError("seleniumbase proxy must include a host and port")
+    if ":" in host:
+        raise FetchError("seleniumbase does not support IPv6 proxy hosts")
+    has_auth = parts.username is not None or parts.password is not None
+    if has_auth:
+        if scheme == "socks5":
+            raise FetchError("seleniumbase does not support authenticated socks5 proxies")
+        user = unquote(parts.username or "")
+        password = unquote(parts.password or "")
+        if any(ch in _BAD_CRED_CHARS for ch in user + password):
+            raise FetchError(
+                "seleniumbase proxy credentials cannot contain ':', '@', quotes, "
+                "backslashes, or newlines"
+            )
+        target = f"https://{host}:{port}" if scheme == "https" else f"{host}:{port}"
+        return {"proxy": f"{user}:{password}@{target}"}
+    if scheme == "http":
+        return {"proxy": f"{host}:{port}"}
+    if scheme == "https":
+        return {"browser_args": [f"--proxy-server=https://{host}:{port}"]}
+    if host != "localhost" and "." not in host:
+        return {"browser_args": [f"--proxy-server=socks5://{host}:{port}"]}
+    return {"proxy": f"socks5://{host}:{port}"}
 
 
 def _start_browser(**options: Any) -> Any:
@@ -48,7 +91,7 @@ def _wait_for_page(sb: Any, seconds: float, *, solve: bool) -> str:
     source = ""
     while True:
         with suppress(Exception):
-            loaded = sb.evaluate("document.readyState") != "loading"
+            loaded = sb.evaluate("document.readyState") in _READY_STATES
             source = sb.get_page_source() or source
             if loaded and source and _CHALLENGE not in source:
                 return source
@@ -118,6 +161,7 @@ class SeleniumBaseEngine:
         identity: Identity | None = None,
         headless: bool | None = None,
         solve_captcha: bool = True,
+        solve_cloudflare: bool = True,
         **kwargs: Any,
     ) -> Response:
         """Fetch URL in Chrome and pass the challenge; browser-based, GET/HEAD only."""
@@ -127,9 +171,10 @@ class SeleniumBaseEngine:
             )
         target = with_params(url, params)
         known = (*cookie_list, *request_cookies(url, cookies))
+        solve = solve_captcha and solve_cloudflare
         options: dict[str, Any] = {}
         if proxy is not None:
-            options["proxy"] = proxy.removeprefix("http://")
+            options.update(_proxy_options(proxy))
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             options["sandbox"] = False
 
@@ -141,7 +186,7 @@ class SeleniumBaseEngine:
                     _refuse_downloads(sb)
                     _set_cookies(sb, known)
                     sb.get(target)
-                    text = _wait_for_page(sb, timeout or 60.0, solve=solve_captcha)
+                    text = _wait_for_page(sb, timeout or 60.0, solve=solve)
                     return self._response(sb, text, target)
                 finally:
                     with suppress(Exception):
@@ -157,7 +202,6 @@ class SeleniumBaseEngine:
             raise RuntimeError("the browser could not load the page")
         final_url = str(sb.get_current_url() or target)
         found = cookies_from_browser(sb.get_all_cookies())
-        host = host_of(final_url)
         status = 0
         with suppress(Exception):
             status = int(sb.evaluate(_STATUS_JS))
@@ -167,7 +211,7 @@ class SeleniumBaseEngine:
             content=text.encode("utf-8", errors="replace"),
             text=text,
             url=final_url,
-            cookies={c.name: c.value for c in found if host.endswith(c.domain)},
+            cookies={c.name: c.value for c in found if cookie_matches(c, final_url)},
             engine=self.id,
             handle=None,
             attempts=(self.id,),
