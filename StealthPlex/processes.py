@@ -27,8 +27,8 @@ _CREATE_SUSPENDED = 0x4
 class _WindowsJob:
     """Windows job object: holds a worker with all it starts, and ends them together."""
 
-    def __init__(self, process: subprocess.Popen[bytes]) -> None:
-        """Put a worker that was started suspended into a new job, then let it run."""
+    def __init__(self) -> None:
+        """Make an empty job; Windows also ends it when this program itself is killed."""
         import ctypes
         from ctypes import wintypes
 
@@ -46,18 +46,21 @@ class _WindowsJob:
                 ("memory", ctypes.c_size_t * 4),
             ]
 
+        self.holds = False
         self._kernel32 = ctypes.WinDLL("kernel32")
         self._kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        worker = wintypes.HANDLE(int(process._handle))  # type: ignore[attr-defined]
-        try:
-            self._handle = wintypes.HANDLE(self._kernel32.CreateJobObjectW(None, None))
-            # Windows ends the job also when this program itself is killed.
-            limits = Limits(flags=0x2000)
-            size = ctypes.sizeof(limits)
-            self._kernel32.SetInformationJobObject(self._handle, 9, ctypes.byref(limits), size)
-            self.holds = bool(self._kernel32.AssignProcessToJobObject(self._handle, worker))
-        finally:
-            ctypes.WinDLL("ntdll").NtResumeProcess(worker)
+        self._handle = wintypes.HANDLE(self._kernel32.CreateJobObjectW(None, None))
+        limits = Limits(flags=0x2000)
+        size = ctypes.sizeof(limits)
+        self._kernel32.SetInformationJobObject(self._handle, 9, ctypes.byref(limits), size)
+
+    def start(self, process: subprocess.Popen[bytes]) -> None:
+        """Take in a worker that was started suspended, then let it run."""
+        import ctypes
+
+        worker = ctypes.c_void_p(int(process._handle))  # type: ignore[attr-defined]
+        self.holds = bool(self._kernel32.AssignProcessToJobObject(self._handle, worker))
+        ctypes.WinDLL("ntdll").NtResumeProcess(worker)
 
     def end(self) -> None:
         """Stop every process of the job."""
@@ -88,7 +91,8 @@ def kill_process_tree(process: subprocess.Popen[bytes]) -> None:
 @contextmanager
 def _private_folder() -> Iterator[str]:
     """Give one browser visit a folder for all its files, which then goes away."""
-    folder = tempfile.mkdtemp(prefix="sp-")
+    # The normal folder of macOS has so long a path that browser sockets would not fit.
+    folder = tempfile.mkdtemp(prefix="sp-", dir="/tmp" if sys.platform == "darwin" else None)
     try:
         yield folder
     finally:
@@ -99,20 +103,38 @@ def _private_folder() -> Iterator[str]:
             time.sleep(0.2)
 
 
-def _talk(
-    process: subprocess.Popen[bytes], job: bytes, limit: float
-) -> tuple[bytes, bytes] | None:
-    """Send the job and return what the worker wrote; None when it has to be stopped first."""
-    deadline = time.monotonic() + limit
-    send: bytes | None = job
-    while True:
+def _run(command: list[str], job: bytes, limit: float, **options: Any) -> tuple[bytes, str, str]:
+    """Run a command to its end or limit; returns its output, its errors and how it ended."""
+    # Files, not pipes: a pipe stays open, and blocks, as long as any process has it.
+    with (
+        tempfile.TemporaryFile(dir=options["cwd"]) as stdin,
+        tempfile.TemporaryFile(dir=options["cwd"]) as stdout,
+        tempfile.TemporaryFile(dir=options["cwd"]) as stderr,
+    ):
+        stdin.write(job)
+        stdin.seek(0)
+        ended = f"timed out after {limit:.0f} s"
+        process = None
+        held = _WindowsJob() if sys.platform == "win32" else None
         try:
-            return process.communicate(send, min(0.5, max(0.0, deadline - time.monotonic())))
-        except subprocess.TimeoutExpired:
-            send = None
-        # An ended worker can leave a browser behind that keeps its output open.
-        if process.poll() is not None or time.monotonic() >= deadline:
-            return None
+            process = subprocess.Popen(
+                command, stdin=stdin, stdout=stdout, stderr=stderr, **options
+            )
+            if held is not None:
+                held.start(process)
+            with suppress(subprocess.TimeoutExpired):
+                ended = f"worker failed (exit {process.wait(limit)})"
+        finally:
+            if held is not None:
+                held.end()
+            if process is not None:
+                if held is None or not held.holds:
+                    kill_process_tree(process)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(STOP_TIME)
+        stdout.seek(0)
+        stderr.seek(0)
+        return stdout.read(), stderr.read().decode("utf-8", errors="replace").strip(), ended
 
 
 def run_worker(
@@ -136,39 +158,22 @@ def run_worker(
     )
     # Keeps the folder of the worker script out of its import path.
     child_env = {**(os.environ if env is None else env), "PYTHONSAFEPATH": "1"}
+    # The worker runs in another folder, where relative paths would lead nowhere.
+    if child_env.get("PYTHONPATH"):
+        paths = child_env["PYTHONPATH"].split(os.pathsep)
+        child_env["PYTHONPATH"] = os.pathsep.join(os.path.abspath(path) for path in paths)
+    program = os.path.abspath(python) if os.path.dirname(python) else python
+    command = [program, os.path.abspath(script)]
     with _private_folder() as folder:
         child_env.update(TMPDIR=folder, TEMP=folder, TMP=folder)
-        with subprocess.Popen(
-            [python, str(script)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=child_env,
-            cwd=folder,
-            **options,
-        ) as process:
-            held = _WindowsJob(process) if sys.platform == "win32" else None
-            written = None
-            try:
-                written = _talk(process, json.dumps(job).encode("utf-8"), limit)
-                late = process.poll() is None
-            finally:
-                if held is not None:
-                    held.end()
-                if held is None or not held.holds:
-                    kill_process_tree(process)
-            if written is None:
-                with suppress(subprocess.TimeoutExpired):
-                    written = process.communicate(timeout=STOP_TIME)
-    output, errors = written or (b"", b"")
+        output, errors, ended = _run(
+            command, json.dumps(job).encode("utf-8"), limit, env=child_env, cwd=folder, **options
+        )
     for line in reversed(output.decode("utf-8", errors="replace").splitlines()):
         if line.startswith(RESULT_PREFIX):
             with suppress(ValueError):
                 parsed = json.loads(line.removeprefix(RESULT_PREFIX))
                 if isinstance(parsed, dict):
                     return parsed
-    if late:
-        raise FetchError(f"{engine} timed out after {limit:.0f} s")
-    detail = errors.decode("utf-8", errors="replace").strip()
-    detail = redact(detail, secret_proxy)[-400:]
-    raise FetchError(f"{engine} worker failed (exit {process.returncode}): {detail}")
+    detail = redact(errors, secret_proxy)[-400:]
+    raise FetchError(f"{engine} {ended}" + (f": {detail}" if detail else ""))

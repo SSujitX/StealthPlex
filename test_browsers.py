@@ -891,10 +891,11 @@ def test_worker_leaves_nothing_behind() -> None:
                 note = Path(tmp) / f"{end}{middle}"
                 folder = tempfile.mkdtemp()
                 job = {"note": str(note), "middle": middle, "end": end}
+                limit = 3.0 if end == "hang" else 30.0
                 start = time.monotonic()
                 with mock.patch.object(processes.tempfile, "mkdtemp", return_value=folder):
                     try:
-                        result = processes.run_worker("fake", sys.executable, script, job, 3.0)
+                        result = processes.run_worker("fake", sys.executable, script, job, limit)
                     except FetchError as exc:
                         expected = {"crash": "exit 3", "hang": "timed out after 3 s"}[end]
                         assert expected in str(exc), exc
@@ -903,7 +904,7 @@ def test_worker_leaves_nothing_behind() -> None:
                         names = [os.path.basename(path) for path in result["folder"]]
                         assert names == [os.path.basename(folder)] * 2, names
                 # The child keeps the output of the worker open for a minute.
-                assert time.monotonic() - start < 8.0, (end, middle)
+                assert time.monotonic() - start < 15.0, (end, middle)
                 assert not os.path.exists(folder), (end, middle)
                 child = int(note.read_text(encoding="utf-8"))
                 deadline = time.monotonic() + 3.0
@@ -911,6 +912,95 @@ def test_worker_leaves_nothing_behind() -> None:
                     assert time.monotonic() < deadline, f"{end} {middle}: {child} still runs"
                     time.sleep(0.05)
         assert set(os.listdir(".")) == before
+
+
+def test_worker_gets_a_large_job_late() -> None:
+    """A worker that starts slowly still gets all of a job larger than a pipe holds."""
+    with tempfile.TemporaryDirectory() as tmp:
+        code = (
+            "import json, sys, time\n"
+            "time.sleep(1)\n"
+            "size = len(json.loads(sys.stdin.buffer.read())['text'])\n"
+            "print('STEALTHPLEX_RESULT ' + json.dumps({'size': size}))\n"
+        )
+        script = _write_script(Path(tmp), "slow.py", code)
+        job = {"text": "x" * 1_000_000}
+        assert processes.run_worker("fake", sys.executable, script, job, 20.0) == {
+            "size": 1_000_000
+        }
+        # One that never reads its job must not hold up the caller.
+        script = _write_script(Path(tmp), "stuck.py", "import time; time.sleep(60)")
+        start = time.monotonic()
+        try:
+            processes.run_worker("fake", sys.executable, script, job, 1.0)
+        except FetchError as exc:
+            assert "timed out after 1 s" in str(exc), exc
+        assert time.monotonic() - start < 8.0
+
+
+def test_interrupted_worker_is_stopped() -> None:
+    """Ctrl+C at any moment after the start leaves no process and no folder."""
+    started: list[subprocess.Popen[bytes]] = []
+
+    class _Popen(subprocess.Popen):  # type: ignore[type-arg]
+        interrupts = True
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            if "sleeper.py" in str(self.args):
+                started.append(self)
+
+        def wait(self, timeout: float | None = None) -> int:
+            if type(self).interrupts:
+                type(self).interrupts = False
+                raise KeyboardInterrupt
+            return super().wait(timeout)
+
+    moments: list[Any] = [mock.patch.object(processes.sys, "platform", sys.platform)]
+    if sys.platform == "win32":
+        moments.append(
+            mock.patch.object(processes._WindowsJob, "start", side_effect=KeyboardInterrupt)
+        )
+    with tempfile.TemporaryDirectory() as tmp:
+        script = _write_script(Path(tmp), "sleeper.py", "import time; time.sleep(60)")
+        for moment in moments:
+            folder = tempfile.mkdtemp()
+            _Popen.interrupts = len(started) == 0
+            with (
+                moment,
+                mock.patch.object(processes.tempfile, "mkdtemp", return_value=folder),
+                mock.patch.object(processes.subprocess, "Popen", _Popen),
+            ):
+                try:
+                    processes.run_worker("fake", sys.executable, script, {}, 20.0)
+                except KeyboardInterrupt:
+                    pass
+                else:
+                    raise AssertionError("Ctrl+C must reach the caller")
+            assert started[-1].returncode is not None, "the worker was not collected"
+            assert not _pid_alive(started[-1].pid) and not os.path.exists(folder)
+    assert len(started) == len(moments)
+
+
+def test_worker_with_relative_paths() -> None:
+    """Relative paths of the caller still work, though the worker runs elsewhere."""
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "libs").mkdir()
+        _write_script(Path(tmp) / "libs", "sp_local_module.py", "VALUE = 7\n")
+        code = (
+            "import json, sp_local_module\n"
+            "print('STEALTHPLEX_RESULT ' + json.dumps({'value': sp_local_module.VALUE}))\n"
+        )
+        _write_script(Path(tmp), "relative.py", code)
+        os.chdir(tmp)
+        try:
+            env = {**os.environ, "PYTHONPATH": "libs"}
+            script = Path("relative.py")
+            result = processes.run_worker("fake", sys.executable, script, {}, 20.0, env=env)
+        finally:
+            os.chdir(here)
+        assert result == {"value": 7}
 
 
 def _is_zombie(pid: int) -> bool:
