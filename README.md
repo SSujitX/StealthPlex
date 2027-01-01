@@ -112,7 +112,7 @@ python -m StealthPlex install camoucat
 ```
 
 ##### cloudscraper (older, not in the default order)
-Its last release on PyPI is from 2023 and it does not pass today's Cloudflare checks. It still works with `Fetch(engine="cloudscraper")`:
+Its last release on PyPI is from 2023 and it was made for older Cloudflare checks. It still works with `Fetch(engine="cloudscraper")`:
 ```bash
 pip install "StealthPlex[cloudscraper]"
 ```
@@ -268,7 +268,7 @@ if resp.block and resp.block.kind == "ip_ban":
 
 - **Browser:** a server has no screen. Install Camoucat, which needs none, or install Chrome and `Xvfb` (`sudo apt install xvfb`); StealthPlex starts `Xvfb` by itself.
 - **IP address:** many sites distrust data-center addresses, and no engine can change that. Use a proxy. The browser and the fast requests both go through it, because a pass only counts for the address that earned it. Use a proxy that keeps one address, not one that changes it on every request.
-- **Options:** `Fetch(headless=True)` always hides the browser, `headless=False` always shows it. `browser_timeout=60` is how long a browser may try. `timeout=` on a request counts for the fast engines only.
+- **Options:** `Fetch(headless=True)` always hides the browser, `headless=False` always shows it. `browser_timeout=90` is the time all browsers together may take for one request. `timeout=` on a request counts for the fast engines only.
 
 ---
 

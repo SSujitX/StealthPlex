@@ -39,7 +39,7 @@ jobs:
         run: uv pip install --upgrade ".[all]"
       - run: uv pip list
       - run: |
-          for file in test_core.py test_detect.py test_client.py test_camoucat.py; do
+          for file in test_core.py test_detect.py test_client.py test_browsers.py test_camoucat.py; do
             echo "== $file"
             uv run --no-sync python "$file"
           done
@@ -62,7 +62,7 @@ jobs:
         run: |
           uv pip list | grep -iE "curl|wreq|scrapling|seleniumbase|patchright"
           google-chrome --version
-          which Xvfb || sudo apt-get install -y xvfb
+          which Xvfb || (sudo apt-get update && sudo apt-get install -y xvfb)
           echo "DISPLAY=[$DISPLAY]"
           df -h / | tail -1
       - name: Install Camoucat in its own environment
