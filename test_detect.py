@@ -70,8 +70,13 @@ def test_cloudflare_body_challenge() -> None:
     """_cf_chl_opt is a challenge; cType interactive upgrades it to captcha."""
     challenge = "<script>window._cf_chl_opt={cType: 'managed'};</script>"
     interactive = "<script>window._cf_chl_opt={cType: 'interactive'};</script>"
-    for body, kind in ((challenge, "challenge"), (interactive, "captcha")):
-        _expect(_response(status=403, body=body, content_type="text/html"), "cloudflare", kind)
+    for status in (403, 503):
+        for body, kind in ((challenge, "challenge"), (interactive, "captcha")):
+            _expect(
+                _response(status=status, body=body, content_type="text/html"),
+                "cloudflare",
+                kind,
+            )
     assert detect_block(_response(body="<p>No challenge here.</p>")) is None
 
 
@@ -155,6 +160,10 @@ def test_cloudflare_plain_text_and_json_error_bodies() -> None:
         "denied",
         "1020",
     )
+    own_code = '{"success":false,"error_code":1020}'
+    assert detect_block(
+        _response(status=403, body=own_code, content_type="application/json")
+    ) is None, "the site's own number, nothing says Cloudflare"
     _expect(
         _cloudflare(
             status=403,
@@ -277,12 +286,12 @@ def test_imperva() -> None:
 
 def test_perimeterx() -> None:
     """PerimeterX captcha or _pxAppId with a denied title."""
-    captcha = '<div id="px-captcha"></div>'
-    _expect(
-        _response(status=403, body=captcha, content_type="text/html"),
-        "perimeterx",
-        "captcha",
-    )
+    for captcha in ('<div id="px-captcha"></div>', "<style>#px-captcha{}</style>"):
+        _expect(
+            _response(status=403, body=captcha, content_type="text/html"),
+            "perimeterx",
+            "captcha",
+        )
     denied = (
         "<html><head><title>Access Denied</title></head>"
         "<body><script>window._pxAppId='PX123';</script></body></html>"
@@ -439,6 +448,34 @@ def test_error_codes_of_other_sites() -> None:
     assert detect_block(api) is None
 
 
+def test_normal_pages_behind_a_vendor() -> None:
+    """Pages that reached the visitor are content, in HTTP engines and in browsers."""
+    beacon = '<html><script src="/_Incapsula_Resource?SWJIYLWA=719d"></script><h1>Shop</h1></html>'
+    ticket = "<html><h1>Help</h1><p>Access Denied? Quote Reference #42 to us.</p></html>"
+    for body in (beacon, ticket):
+        assert detect_block(_response(body=body, content_type="text/html")) is None, body
+        assert detect_block(_response(body=body)) is None, body
+    filler = "<p>words</p>" * 2000
+    for extra in ("window._cf_chl_opt = {}", '<div id="px-captcha">', beacon, ticket):
+        page = f"<html><title>Blog</title>{filler}{extra}</html>"
+        assert detect_block(_response(body=page)) is None, extra
+    for status, body, form in (
+        (200, '{"error_code": 1006}', "text/plain"),
+        (200, '{"error_code": 1006}', "application/json"),
+        (200, "Error 1015: invalid coupon", "text/plain"),
+        (404, "<h1>Not found</h1><p>MySQL error 1006</p>", "text/html"),
+    ):
+        assert detect_block(_cloudflare(status=status, body=body, content_type=form)) is None, body
+
+
+def test_large_challenge_in_a_browser() -> None:
+    """A challenge page that scripts made large is still one when a browser gives no status."""
+    parts = "<script>window._cf_chl_opt={cType:'managed'}</script>"
+    parts += '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>'
+    body = f"<html><style>{'a{b:c}' * 4000}</style>{parts}</html>"
+    _expect(_response(body=body), "cloudflare", "challenge")
+
+
 def test_small_imperva_challenge() -> None:
     """Imperva sends its challenge as a tiny page with status 200."""
     body = '<html><iframe id="main-iframe" src="/_Incapsula_Resource?SWUDNSAI=31"></iframe></html>'
@@ -474,32 +511,10 @@ def test_large_body_is_fast() -> None:
 
 
 def main() -> None:
-    """Run all detection checks without network or optional extras."""
-    test_cloudflare_header_challenge()
-    test_cloudflare_body_challenge()
-    test_cloudflare_browser_empty_headers()
-    test_cloudflare_jsd_script_is_not_block()
-    test_cloudflare_turnstile_is_not_block()
-    test_cloudflare_ip_ban_codes()
-    test_cloudflare_rate_limit_and_denied_codes()
-    test_cloudflare_plain_text_and_json_error_bodies()
-    test_cloudflare_codes_do_not_match_prose_or_prices()
-    test_cloudflare_origin_down_codes()
-    test_datadome()
-    test_akamai()
-    test_imperva()
-    test_perimeterx()
-    test_kasada()
-    test_aws_waf()
-    test_rate_limit_and_retry_after()
-    test_generic_status_rules()
-    test_harmless_keyword_copy()
-    test_long_pages_that_only_mention_a_block()
-    test_error_codes_of_other_sites()
-    test_small_imperva_challenge()
-    test_content_type_gate()
-    test_body_scan_limit()
-    test_large_body_is_fast()
+    """Run every check in this file, without network or optional extras."""
+    for name, check in list(globals().items()):
+        if name.startswith("test_") and callable(check):
+            check()
     print("Detect checks passed.")
 
 

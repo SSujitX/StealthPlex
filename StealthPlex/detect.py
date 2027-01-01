@@ -46,20 +46,22 @@ _CF_PAGE_MARKERS = (
     "used cloudflare to restrict access",
     "attention required! | cloudflare",
     "attention required | cloudflare",
+    "cloudflare_error",
 )
+# Cloudflare sends its 10xx error pages with these; 530 is handled on its own.
+_CF_ERROR_STATUS = (403, 429)
 _TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.DOTALL)
 _DD_VAR_RE = re.compile(r"\bvar\s+dd\s*=")
-_AKAMAI_REF_RE = re.compile(r"\breference\b\s*:?\s*(?:&#32;\s*)?(?:#|&#35;)")
+_AKAMAI_REF_RE = re.compile(
+    r"\breference\b\s*:?\s*(?:&#32;\s*)?(?:#|&#35;)\s*[0-9a-f]+(?:\.|&#46;)[0-9a-f]+"
+)
+_IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource")
 
-# (vendor, kind, required groups; each group is a tuple of alternatives)
-_SUBSTRING_RULES: tuple[
-    tuple[str, BlockKind, tuple[tuple[str, ...], ...]], ...
-] = (
-    ("imperva", "challenge", (("_incapsula_resource",),)),
-    ("imperva", "denied", (("incapsula incident id",),)),
-    ("perimeterx", "captcha", (
-        ('id="px-captcha"', "id='px-captcha'"),
-    )),
+# (vendor, kind, texts of which one is enough)
+_SUBSTRING_RULES: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
+    ("imperva", "challenge", ("_incapsula_resource",)),
+    ("imperva", "denied", ("incapsula incident id",)),
+    ("perimeterx", "captcha", ("#px-captcha", 'id="px-captcha"', "id='px-captcha'")),
 )
 
 
@@ -84,10 +86,10 @@ def detect_block(response: Response) -> Block | None:
 
     scan = form in ("html", "text", "missing")
     raw = _body_prefix(response) if scan or form == "json" else ""
-    low = raw.lower() if scan else ""
+    low = raw.lower()
 
-    if form == "json" and status >= 400 and "cloudflare" in raw.lower():
-        code = _cf_json_error_code(raw.lower())
+    if form == "json" and status in _CF_ERROR_STATUS and _from_cloudflare(headers, low):
+        code = _cf_json_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
 
@@ -98,13 +100,18 @@ def detect_block(response: Response) -> Block | None:
                 return _cf_code_block(code, retry_after)
         return None
 
-    if scan and (status >= 400 or not headers or len(raw) <= _SMALL_PAGE):
-        block = _cloudflare_body_block(low, raw, status, form, headers, retry_after)
+    if scan and status < 400 and headers:
+        # With a real success status only Imperva still sends a check, as a tiny page.
+        if len(raw) <= _SMALL_PAGE and _IMPERVA_FRAME_RE.search(low):
+            return Block("imperva", "challenge", retry_after=retry_after)
+    elif scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
+        block = _cloudflare_body_block(low, status, form, headers, retry_after)
+        if block is None:
+            block = _vendor_body_block(low, status, retry_after)
         if block is not None:
             return block
-        block = _vendor_body_block(low, retry_after)
-        if block is not None:
-            return block
+    elif scan and _is_open_challenge(low):
+        return _challenge_block(low, retry_after)
 
     if status == 429:
         return Block("unknown", "rate_limit", retry_after=retry_after)
@@ -203,23 +210,32 @@ def _cf_json_error_code(low: str) -> str | None:
     return match.group(1) if match is not None else None
 
 
+def _challenge_block(low: str, retry_after: float | None) -> Block:
+    """Build the block for a Cloudflare challenge page; "interactive" needs a click."""
+    kind: BlockKind = "captcha" if _CF_INTERACTIVE_RE.search(low) else "challenge"
+    return Block("cloudflare", kind, retry_after=retry_after)
+
+
+def _is_open_challenge(low: str) -> bool:
+    """True for a challenge that grew large in a browser; an article only names its parts."""
+    return "_cf_chl_opt" in low and "/cdn-cgi/challenge-platform/h/" in low
+
+
 def _cloudflare_body_block(
     low: str,
-    raw: str,
     status: int,
     form: str,
     headers: dict[str, str],
     retry_after: float | None,
 ) -> Block | None:
     """Detect Cloudflare challenge and error pages in the lowered body."""
-    if "_cf_chl_opt" in low and (status >= 400 or not headers):
-        kind: BlockKind = "captcha" if _CF_INTERACTIVE_RE.search(low) else "challenge"
-        return Block("cloudflare", kind, retry_after=retry_after)
-    if _from_cloudflare(headers, low) and _cf_code_allowed(low, raw, status, form):
+    if "_cf_chl_opt" in low:
+        return _challenge_block(low, retry_after)
+    if _from_cloudflare(headers, low) and _cf_code_allowed(low, status, form):
         code = _cf_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
-    if status >= 400 and "sorry, you have been blocked" in low:
+    if "sorry, you have been blocked" in low:
         return Block("cloudflare", "denied", retry_after=retry_after)
     if status >= 400:
         title = _title_text(low)
@@ -237,28 +253,21 @@ def _from_cloudflare(headers: dict[str, str], low: str) -> bool:
     return any(marker in low for marker in _CF_PAGE_MARKERS)
 
 
-def _cf_code_allowed(low: str, raw: str, status: int, form: str) -> bool:
+def _cf_code_allowed(low: str, status: int, form: str) -> bool:
     """True when a Cloudflare code in the body is a page signal, not prose."""
-    if status >= 400:
+    if status in _CF_ERROR_STATUS or any(marker in low for marker in _CF_PAGE_MARKERS):
         return True
-    if any(marker in low for marker in _CF_PAGE_MARKERS):
-        return True
-    title = _title_text(low)
-    if title is not None and (
-        "access denied" in title or "attention required" in title
-    ):
-        return True
-    if _looks_like_json(raw):
-        return True
-    return form in ("text", "missing") and len(raw.strip()) <= 200
+    return status < 400 and form in ("text", "missing") and len(low.strip()) <= 200
 
 
-def _vendor_body_block(low: str, retry_after: float | None) -> Block | None:
+def _vendor_body_block(low: str, status: int, retry_after: float | None) -> Block | None:
     """Detect non-Cloudflare bot vendors in the lowered body."""
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return Block("datadome", "captcha", retry_after=retry_after)
-    for vendor, kind, groups in _SUBSTRING_RULES:
-        if _matches_groups(low, groups):
+    if status < 400 and "_incapsula_resource" in low and not _IMPERVA_FRAME_RE.search(low):
+        return None
+    for vendor, kind, needles in _SUBSTRING_RULES:
+        if any(needle in low for needle in needles):
             return Block(vendor, kind, retry_after=retry_after)
     if "_pxappid" in low:
         title = _title_text(low)
@@ -269,11 +278,6 @@ def _vendor_body_block(low: str, retry_after: float | None) -> Block | None:
     ):
         return Block("akamai", "denied", retry_after=retry_after)
     return None
-
-
-def _matches_groups(low: str, groups: tuple[tuple[str, ...], ...]) -> bool:
-    """True when every group has at least one alternative in the body."""
-    return all(any(needle in low for needle in group) for group in groups)
 
 
 def _title_text(low: str) -> str | None:
@@ -301,12 +305,16 @@ def _forbidden_block(
     retry_after: float | None,
 ) -> Block | None:
     """Return unknown denied for a 403 HTML or empty body, None for JSON."""
+    if form in ("html", "text", "missing", "json"):
+        empty = not raw.strip()
+    else:
+        empty = not response.text.strip()
+    if empty:
+        return Block("unknown", "denied", retry_after=retry_after)
     if form == "json":
         return None
     if form in ("html", "text", "missing"):
-        if not raw.strip() or not _looks_like_json(raw):
-            return Block("unknown", "denied", retry_after=retry_after)
-        return None
-    if not response.text.strip():
+        if _looks_like_json(raw):
+            return None
         return Block("unknown", "denied", retry_after=retry_after)
     return None
