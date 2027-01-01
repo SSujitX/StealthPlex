@@ -1,169 +1,138 @@
-name: Publish to PyPI and Release
+# The name of this file must stay pypi-publish.yml: trusted publishing on PyPI is bound to it.
+#
+# Actions → Release → Run workflow → bump = patch | minor | major | current
+#   1. Runs the offline tests on Linux and Windows
+#   2. Writes the next version into pyproject.toml and uv.lock, builds, tries the wheel
+#   3. Pushes the release commit and the tag vX.Y.Z
+#   4. Uploads to PyPI and creates the GitHub Release
+#
+# The version lives in pyproject.toml only. Notes come from the commit messages.
+# "current" publishes the version of pyproject.toml as it is. It also finishes a release
+# that stopped after step 3. Pushing a tag vX.Y.Z by hand publishes that version.
+
+name: Release
+run-name: Release (${{ inputs.bump || github.ref_name }}${{ inputs.dry_run && ', dry run' || '' }})
 
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Next version, counted from pyproject.toml
+        required: true
+        type: choice
+        options: [patch, minor, major, current]
+        default: patch
+      prerelease:
+        description: Mark the GitHub Release as a prerelease
+        type: boolean
+        default: false
+      dry_run:
+        description: Try everything, publish nothing
+        type: boolean
+        default: false
   push:
-    tags:
-      - "v*.*.*"
-      - "!v*.*.*a*"
-      - "!v*.*.*b*"
-      - "!v*.*.*rc*"
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Build, release, and publish
-    runs-on: ubuntu-latest
+  checks:
+    uses: ./.github/workflows/checks.yml
 
+  publish:
+    name: PyPI and GitHub Release
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUMP: ${{ inputs.bump }}
+      DRY_RUN: ${{ inputs.dry_run || false }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v8.1.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          enable-cache: true
+          enable-cache: false
 
-      - name: Set up Python
-        run: uv python install 3.13
+      - name: Choose the version
+        id: version
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/choose-version.sh >> "$GITHUB_OUTPUT"
 
-      - name: Extract version from tag
-        id: get_version
-        run: |
-          $version = "${{ github.ref_name }}" -replace '^v', ''
-          echo "version=$version" >> $env:GITHUB_OUTPUT
-          echo "Version: $version"
-        shell: pwsh
-
-      - name: Get previous tag
-        id: get_previous_tag
-        run: |
-          git fetch --tags
-          $repo = "${{ github.repository }}"
-          $currentTag = "${{ github.ref_name }}"
-          $previousTag = git tag --sort=-version:refname |
-            Where-Object { $_ -ne $currentTag } |
-            Select-Object -First 1
-          if ($previousTag) {
-            echo "previous_tag=$previousTag" >> $env:GITHUB_OUTPUT
-            echo "changelog_url=https://github.com/$repo/compare/${previousTag}...${currentTag}" >> $env:GITHUB_OUTPUT
-            echo "Previous tag: $previousTag"
-          } else {
-            echo "previous_tag=" >> $env:GITHUB_OUTPUT
-            echo "changelog_url=https://github.com/$repo/releases/tag/${currentTag}" >> $env:GITHUB_OUTPUT
-            echo "No previous tag found"
-          }
-        shell: pwsh
-
-      - name: Build package
+      - name: Build
         run: uv build
 
-      - name: Extract release notes
-        id: get_release_notes
+      # Outside of the checkout, otherwise Python would import the source instead of the wheel.
+      - name: Try the wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $version = "${{ steps.get_version.outputs.version }}"
-          $currentTag = "${{ github.ref_name }}"
-          $previousTag = "${{ steps.get_previous_tag.outputs.previous_tag }}"
-          $releaseNotesPath = "RELEASE_NOTES.md"
+          uv run --isolated --no-project --with "$GITHUB_WORKSPACE"/dist/*.whl python - <<'PY'
+          import importlib.metadata, importlib.util, os
+          import StealthPlex
+          assert importlib.metadata.version("StealthPlex") == os.environ["VERSION"]
+          for engine in ("camoucat", "scrapling", "seleniumbase"):
+              assert importlib.util.find_spec(f"StealthPlex.engines.{engine}.worker"), engine
+          assert callable(StealthPlex.Fetch)
+          PY
 
-          function Get-GitCommitNotes {
-            if (-not $previousTag) {
-              return ""
-            }
-            $entries = @(
-              git log "${previousTag}..${currentTag}" `
-                --pretty=format:"- %s (%h)" `
-                --no-merges 2>$null
-            )
-            if (-not $entries -or $entries.Count -eq 0) {
-              return ""
-            }
-            return "## Changes`n`n" + ($entries -join "`n")
-          }
+      - name: Write the release notes
+        env:
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          bash .github/scripts/release-notes.sh "$PREVIOUS" "$TAG" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
 
-          $releaseNotes = ""
-          if (Test-Path $releaseNotesPath) {
-            $content = Get-Content $releaseNotesPath -Raw
-            $pattern = "# StealthPlex v$version.*?(?=# StealthPlex v[\d\.]+|$)"
-            $match = [regex]::Match(
-              $content,
-              $pattern,
-              [System.Text.RegularExpressions.RegexOptions]::Singleline
-            )
-            if ($match.Success) {
-              $releaseNotes = $match.Value.Trim()
-              $releaseNotes = $releaseNotes -replace (
-                "^# StealthPlex v$version[^\r\n]*[\r\n]*"
-              ), ""
-              $releaseNotes = $releaseNotes.Trim()
-              echo "Using RELEASE_NOTES.md for v$version"
-            }
-          }
+      # Leaves an entry in a public log, so not in a dry run.
+      - name: Sign the files
+        if: ${{ !inputs.dry_run }}
+        uses: astral-sh/attest-action@v0.0.8
 
-          if (-not $releaseNotes) {
-            $releaseNotes = Get-GitCommitNotes
-            if ($releaseNotes) {
-              echo "Using git commits ${previousTag}..${currentTag}"
-            }
-          }
+      - name: Push the release commit and the tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml uv.lock
+          git diff --cached --quiet || git commit -m "chore(release): $TAG"
+          git rev-parse -q --verify "refs/tags/$TAG" || git tag -a "$TAG" -m "StealthPlex $TAG"
+          if [ "$DRY_RUN" = false ]; then
+            git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/$TAG"
+          fi
 
-          if (-not $releaseNotes) {
-            $releaseNotes = @"
-          ## What's New
-          - StealthPlex $version
-          - See the repository README for usage and engine extras.
-          "@.Trim()
-            echo "Using default release notes"
-          }
+      - name: Upload to PyPI
+        run: |
+          options=(--trusted-publishing always)
+          if [ "$DRY_RUN" = true ]; then options+=(--dry-run); fi
+          uv publish "${options[@]}"
 
-          $delimiter = "EOF_RELEASE_NOTES_$(Get-Random)"
-          echo "release_notes<<$delimiter" >> $env:GITHUB_OUTPUT
-          echo $releaseNotes >> $env:GITHUB_OUTPUT
-          echo $delimiter >> $env:GITHUB_OUTPUT
-        shell: pwsh
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Create the GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_name }}
-          name: StealthPlex ${{ github.ref_name }}
-          body: |
-            ${{ steps.get_release_notes.outputs.release_notes }}
-
-            ### Install
-
-            ```bash
-            pip install StealthPlex==${{ steps.get_version.outputs.version }}
-            ```
-
-            With all engines:
-
-            ```bash
-            pip install "StealthPlex[all]==${{ steps.get_version.outputs.version }}"
-            ```
-
-            ### Assets
-
-            Wheel and sdist are attached below for offline installs or auditing.
-
-            ---
-
-            **Full Changelog**: ${{ steps.get_previous_tag.outputs.changelog_url }}
-          draft: false
-          prerelease: false
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: StealthPlex ${{ steps.version.outputs.tag }}
+          body_path: ${{ runner.temp }}/notes.md
+          prerelease: ${{ inputs.prerelease || false }}
+          make_latest: ${{ !inputs.prerelease }}
+          fail_on_unmatched_files: true
           files: |
             dist/*.whl
             dist/*.tar.gz
-          fail_on_unmatched_files: true
-          generate_release_notes: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish package to PyPI
-        uses: pypa/gh-action-pypi-publish@v1.14.0
-        with:
-          packages-dir: dist/
