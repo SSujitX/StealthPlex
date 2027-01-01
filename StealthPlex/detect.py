@@ -1,0 +1,312 @@
+"""Decide whether a response is a block page, and which kind."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import TYPE_CHECKING
+
+from StealthPlex.blocks import Block, BlockKind
+
+if TYPE_CHECKING:
+    from StealthPlex.response import Response
+
+_BODY_LIMIT = 200_000
+# Block pages sent with a success status are tiny; a longer page only mentions them.
+_SMALL_PAGE = 15_000
+
+_CF_CODE_KINDS: dict[str, BlockKind] = {
+    "1005": "ip_ban",
+    "1006": "ip_ban",
+    "1007": "ip_ban",
+    "1008": "ip_ban",
+    "1009": "ip_ban",
+    "1106": "ip_ban",
+    "1015": "rate_limit",
+    "1010": "denied",
+    "1020": "denied",
+}
+_CF_CODES = "|".join(sorted(_CF_CODE_KINDS, key=len, reverse=True))
+_CF_ERROR_RE = re.compile(
+    r"\berror(?:\s*code|_code)?[\"']?\s*[:=#-]?\s*[\"']?(" + _CF_CODES + r")\b"
+)
+_CF_CLASS_CODE_RE = re.compile(r"cf-error-code[^>]*>\s*(" + _CF_CODES + r")\b")
+_CF_JSON_CODE_RE = re.compile(
+    r'["\']error_code["\']\s*:\s*["\']?(' + _CF_CODES + r")\b"
+)
+_CF_INTERACTIVE_RE = re.compile(
+    r'["\']?ctype["\']?\s*[:=]\s*["\']?interactive\b'
+)
+_CF_PAGE_MARKERS = (
+    "cf-error-details",
+    "cf-error-code",
+    "used cloudflare to restrict access",
+    "attention required! | cloudflare",
+    "attention required | cloudflare",
+)
+_TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.DOTALL)
+_DD_VAR_RE = re.compile(r"\bvar\s+dd\s*=")
+_AKAMAI_REF_RE = re.compile(r"\breference\b\s*:?\s*(?:&#32;\s*)?(?:#|&#35;)")
+
+# (vendor, kind, required groups; each group is a tuple of alternatives)
+_SUBSTRING_RULES: tuple[
+    tuple[str, BlockKind, tuple[tuple[str, ...], ...]], ...
+] = (
+    ("imperva", "challenge", (("_incapsula_resource",),)),
+    ("imperva", "denied", (("incapsula incident id",),)),
+    ("perimeterx", "captcha", (
+        ('id="px-captcha"', "id='px-captcha'"),
+    )),
+)
+
+
+def detect_block(response: Response) -> Block | None:
+    """Return the block behind a response, or None when it looks like content."""
+    headers = _lower_headers(response.headers)
+    status = response.status_code
+    retry_after = _parse_retry_after(headers.get("retry-after"))
+    form = _content_form(headers.get("content-type", ""))
+
+    if headers.get("cf-mitigated", "").strip().lower() == "challenge":
+        return Block("cloudflare", "challenge", retry_after=retry_after)
+    aws = _aws_header_block(headers, status, retry_after)
+    if aws is not None:
+        return aws
+    kasada = _kasada_header_block(headers, status, retry_after)
+    if kasada is not None:
+        return kasada
+
+    if 520 <= status <= 526:
+        return None
+
+    scan = form in ("html", "text", "missing")
+    raw = _body_prefix(response) if scan or form == "json" else ""
+    low = raw.lower() if scan else ""
+
+    if form == "json" and status >= 400 and "cloudflare" in raw.lower():
+        code = _cf_json_error_code(raw.lower())
+        if code is not None:
+            return _cf_code_block(code, retry_after)
+
+    if status == 530:
+        if scan:
+            code = _cf_error_code(low)
+            if code is not None:
+                return _cf_code_block(code, retry_after)
+        return None
+
+    if scan and (status >= 400 or not headers or len(raw) <= _SMALL_PAGE):
+        block = _cloudflare_body_block(low, raw, status, form, headers, retry_after)
+        if block is not None:
+            return block
+        block = _vendor_body_block(low, retry_after)
+        if block is not None:
+            return block
+
+    if status == 429:
+        return Block("unknown", "rate_limit", retry_after=retry_after)
+    if status == 403:
+        return _forbidden_block(response, form, raw, retry_after)
+    return None
+
+
+def _lower_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Normalize header names for case-insensitive lookups."""
+    return {str(name).lower(): str(value) for name, value in headers.items()}
+
+
+def _content_form(content_type: str) -> str:
+    """Classify the content type as html, text, json, missing or other."""
+    media = content_type.split(";", 1)[0].strip().lower()
+    if not media:
+        return "missing"
+    if "html" in media:
+        return "html"
+    if media.startswith("text/"):
+        return "text"
+    if media == "application/json" or media.endswith("+json"):
+        return "json"
+    return "other"
+
+
+def _body_prefix(response: Response) -> str:
+    """Return at most the first 200 KB of the body as text."""
+    text = response.text
+    if text:
+        return text[:_BODY_LIMIT]
+    return response.content[:_BODY_LIMIT].decode("utf-8", errors="replace")
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """Parse Retry-After as seconds or an HTTP date, clamped at zero."""
+    if value is None:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, seconds)
+
+
+def _aws_header_block(
+    headers: dict[str, str], status: int, retry_after: float | None
+) -> Block | None:
+    """Detect an AWS WAF challenge or captcha response."""
+    action = headers.get("x-amzn-waf-action")
+    if action is None or status not in (202, 405):
+        return None
+    kind: BlockKind = "captcha" if "captcha" in action.lower() else "challenge"
+    return Block("aws_waf", kind, retry_after=retry_after)
+
+
+def _kasada_header_block(
+    headers: dict[str, str], status: int, retry_after: float | None
+) -> Block | None:
+    """Detect a Kasada challenge response from its x-kpsdk headers."""
+    if status not in (403, 429):
+        return None
+    if not any(name.startswith("x-kpsdk-") for name in headers):
+        return None
+    return Block("kasada", "challenge", retry_after=retry_after)
+
+
+def _cf_code_block(code: str, retry_after: float | None) -> Block:
+    """Build the Cloudflare block for a known 10xx error code."""
+    return Block("cloudflare", _CF_CODE_KINDS[code], code=code, retry_after=retry_after)
+
+
+def _cf_error_code(low: str) -> str | None:
+    """Extract a supported Cloudflare 10xx code from the lowered body."""
+    match = _CF_ERROR_RE.search(low) or _CF_CLASS_CODE_RE.search(low)
+    return match.group(1) if match is not None else None
+
+
+def _cf_json_error_code(low: str) -> str | None:
+    """Extract a supported Cloudflare code from a JSON error_code field."""
+    match = _CF_JSON_CODE_RE.search(low)
+    return match.group(1) if match is not None else None
+
+
+def _cloudflare_body_block(
+    low: str,
+    raw: str,
+    status: int,
+    form: str,
+    headers: dict[str, str],
+    retry_after: float | None,
+) -> Block | None:
+    """Detect Cloudflare challenge and error pages in the lowered body."""
+    if "_cf_chl_opt" in low and (status >= 400 or not headers):
+        kind: BlockKind = "captcha" if _CF_INTERACTIVE_RE.search(low) else "challenge"
+        return Block("cloudflare", kind, retry_after=retry_after)
+    if _from_cloudflare(headers, low) and _cf_code_allowed(low, raw, status, form):
+        code = _cf_error_code(low)
+        if code is not None:
+            return _cf_code_block(code, retry_after)
+    if status >= 400 and "sorry, you have been blocked" in low:
+        return Block("cloudflare", "denied", retry_after=retry_after)
+    if status >= 400:
+        title = _title_text(low)
+        if title is not None and "attention required" in title:
+            return Block("cloudflare", "denied", retry_after=retry_after)
+        if "used cloudflare to restrict access" in low:
+            return Block("cloudflare", "denied", retry_after=retry_after)
+    return None
+
+
+def _from_cloudflare(headers: dict[str, str], low: str) -> bool:
+    """True when Cloudflare sent the page; browsers give no headers, so they count."""
+    if not headers or "cf-ray" in headers or "cloudflare" in headers.get("server", "").lower():
+        return True
+    return any(marker in low for marker in _CF_PAGE_MARKERS)
+
+
+def _cf_code_allowed(low: str, raw: str, status: int, form: str) -> bool:
+    """True when a Cloudflare code in the body is a page signal, not prose."""
+    if status >= 400:
+        return True
+    if any(marker in low for marker in _CF_PAGE_MARKERS):
+        return True
+    title = _title_text(low)
+    if title is not None and (
+        "access denied" in title or "attention required" in title
+    ):
+        return True
+    if _looks_like_json(raw):
+        return True
+    return form in ("text", "missing") and len(raw.strip()) <= 200
+
+
+def _vendor_body_block(low: str, retry_after: float | None) -> Block | None:
+    """Detect non-Cloudflare bot vendors in the lowered body."""
+    if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
+        return Block("datadome", "captcha", retry_after=retry_after)
+    for vendor, kind, groups in _SUBSTRING_RULES:
+        if _matches_groups(low, groups):
+            return Block(vendor, kind, retry_after=retry_after)
+    if "_pxappid" in low:
+        title = _title_text(low)
+        if title is not None and "denied" in title:
+            return Block("perimeterx", "denied", retry_after=retry_after)
+    if "access denied" in low and (
+        "errors.edgesuite.net" in low or _AKAMAI_REF_RE.search(low)
+    ):
+        return Block("akamai", "denied", retry_after=retry_after)
+    return None
+
+
+def _matches_groups(low: str, groups: tuple[tuple[str, ...], ...]) -> bool:
+    """True when every group has at least one alternative in the body."""
+    return all(any(needle in low for needle in group) for group in groups)
+
+
+def _title_text(low: str) -> str | None:
+    """Return the lowered title text, if the body has a title element."""
+    match = _TITLE_RE.search(low)
+    return match.group(1) if match is not None else None
+
+
+def _looks_like_json(raw: str) -> bool:
+    """True when the body starts like JSON and parses as JSON."""
+    stripped = raw.lstrip()
+    if not stripped or stripped[0] not in "{[":
+        return False
+    try:
+        json.loads(stripped)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def _forbidden_block(
+    response: Response,
+    form: str,
+    raw: str,
+    retry_after: float | None,
+) -> Block | None:
+    """Return unknown denied for a 403 HTML or empty body, None for JSON."""
+    if form == "json":
+        return None
+    if form in ("html", "text", "missing"):
+        if not raw.strip() or not _looks_like_json(raw):
+            return Block("unknown", "denied", retry_after=retry_after)
+        return None
+    if not response.text.strip():
+        return Block("unknown", "denied", retry_after=retry_after)
+    return None

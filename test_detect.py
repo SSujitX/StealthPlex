@@ -1,0 +1,507 @@
+"""Run: uv run test_detect.py."""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+
+from StealthPlex.blocks import Block, BlockKind
+from StealthPlex.detect import detect_block
+from StealthPlex.response import Response
+
+
+def _response(
+    *,
+    status: int = 200,
+    body: str = "",
+    headers: dict[str, str] | None = None,
+    content_type: str | None = None,
+    cookies: dict[str, str] | None = None,
+) -> Response:
+    """Build a Response for detection tests."""
+    final_headers = dict(headers or {})
+    if content_type is not None:
+        final_headers.setdefault("content-type", content_type)
+    return Response(
+        status_code=status,
+        headers=final_headers,
+        content=body.encode("utf-8"),
+        text=body,
+        url="https://example.test/page",
+        cookies=dict(cookies or {}),
+        engine="curl_cffi",
+        handle=None,
+    )
+
+
+def _cloudflare(*, status: int, body: str, content_type: str) -> Response:
+    """Build a Response that Cloudflare itself has sent."""
+    headers = {"server": "cloudflare", "cf-ray": "abc-DAC"}
+    return _response(status=status, body=body, headers=headers, content_type=content_type)
+
+
+def _expect(
+    response: Response,
+    vendor: str,
+    kind: BlockKind,
+    code: str | None = None,
+) -> Block:
+    """Assert a block with the given vendor, kind and code."""
+    block = detect_block(response)
+    assert block is not None, f"expected {vendor} {kind}"
+    assert block.vendor == vendor, block
+    assert block.kind == kind, block
+    assert block.code == code, block
+    return block
+
+
+def test_cloudflare_header_challenge() -> None:
+    """The official cf-mitigated header is a challenge, case-insensitively."""
+    _expect(
+        _response(status=403, headers={"CF-Mitigated": "Challenge"}),
+        "cloudflare",
+        "challenge",
+    )
+    assert detect_block(_response(body="<h1>Hello</h1>", content_type="text/html")) is None
+
+
+def test_cloudflare_body_challenge() -> None:
+    """_cf_chl_opt is a challenge; cType interactive upgrades it to captcha."""
+    challenge = "<script>window._cf_chl_opt={cType: 'managed'};</script>"
+    interactive = "<script>window._cf_chl_opt={cType: 'interactive'};</script>"
+    for body, kind in ((challenge, "challenge"), (interactive, "captcha")):
+        _expect(_response(status=403, body=body, content_type="text/html"), "cloudflare", kind)
+    assert detect_block(_response(body="<p>No challenge here.</p>")) is None
+
+
+def test_cloudflare_browser_empty_headers() -> None:
+    """A browser may return status 200 and empty headers for a challenge page."""
+    body = "<html><body><script>window._cf_chl_opt={cType:'managed'}</script></body></html>"
+    _expect(_response(status=200, headers={}, body=body), "cloudflare", "challenge")
+    body = "<html><body><script>window._cf_chl_opt={cType:'interactive'}</script></body></html>"
+    _expect(_response(status=200, headers={}, body=body), "cloudflare", "captcha")
+
+
+def test_cloudflare_jsd_script_is_not_block() -> None:
+    """The jsd challenge-platform script is added to ordinary pages."""
+    body = (
+        '<html><head><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js">'
+        "</script></head><body><h1>Normal page</h1></body></html>"
+    )
+    assert detect_block(_response(body=body, content_type="text/html")) is None
+
+
+def test_cloudflare_turnstile_is_not_block() -> None:
+    """A Turnstile widget on a login page is not a block page."""
+    body = (
+        '<html><head><script src="https://challenges.cloudflare.com/turnstile/v0/api.js">'
+        '</script></head><body><form>'
+        '<div class="cf-turnstile" data-sitekey="abc"></div>'
+        "<button>Log in</button></form></body></html>"
+    )
+    assert detect_block(_response(body=body, content_type="text/html")) is None
+
+
+def test_cloudflare_ip_ban_codes() -> None:
+    """1005-1009 and 1106 are IP bans with the code set."""
+    for code in ("1005", "1006", "1007", "1008", "1009", "1106"):
+        body = f"<title>Access denied</title><h1>Error code: {code}</h1>"
+        _expect(
+            _cloudflare(status=403, body=body, content_type="text/html"),
+            "cloudflare",
+            "ip_ban",
+            code,
+        )
+    assert detect_block(_response(body="<p>Price: 1006 dollars</p>")) is None
+
+
+def test_cloudflare_rate_limit_and_denied_codes() -> None:
+    """1015 is a rate limit; 1010 and 1020 are denials."""
+    _expect(
+        _cloudflare(status=429, body="<p>Error code: 1015</p>", content_type="text/html"),
+        "cloudflare",
+        "rate_limit",
+        "1015",
+    )
+    _expect(
+        _cloudflare(status=403, body="<p>Error code: 1010</p>", content_type="text/html"),
+        "cloudflare",
+        "denied",
+        "1010",
+    )
+    _expect(
+        _cloudflare(status=403, body="<p>Error code: 1020</p>", content_type="text/html"),
+        "cloudflare",
+        "denied",
+        "1020",
+    )
+    _expect(
+        _cloudflare(
+            status=403,
+            body="<h1>Sorry, you have been blocked</h1>",
+            content_type="text/html",
+        ),
+        "cloudflare",
+        "denied",
+    )
+
+
+def test_cloudflare_plain_text_and_json_error_bodies() -> None:
+    """Short text and JSON error bodies can carry Cloudflare codes."""
+    _expect(
+        _cloudflare(status=403, body="error code: 1020", content_type="text/plain"),
+        "cloudflare",
+        "denied",
+        "1020",
+    )
+    _expect(
+        _cloudflare(
+            status=403,
+            body="error_code: 1015",
+            content_type="text/plain",
+        ),
+        "cloudflare",
+        "rate_limit",
+        "1015",
+    )
+    _expect(
+        _cloudflare(
+            status=403,
+            body='{"cloudflare_error":true,"error_code":1020}',
+            content_type="application/json",
+        ),
+        "cloudflare",
+        "denied",
+        "1020",
+    )
+    _expect(
+        _cloudflare(
+            status=429,
+            body='{"cloudflare_error":true,"error_code":1015}',
+            content_type="application/json",
+        ),
+        "cloudflare",
+        "rate_limit",
+        "1015",
+    )
+    assert detect_block(
+        _cloudflare(
+            status=403,
+            body='{"error_code":9999}',
+            content_type="application/json",
+        )
+    ) is None
+
+
+def test_cloudflare_codes_do_not_match_prose_or_prices() -> None:
+    """A 200 page talking about errors or showing a price is not a block."""
+    docs = (
+        "<html><head><title>Cloudflare error codes explained</title></head><body>"
+        "<h1>Cloudflare errors</h1>"
+        "<p>Error 1020 means access denied. Error code: 1015 is a rate limit.</p>"
+        "<p>Just a moment... verify you are human. Cloudflare challenges stop bots.</p>"
+        "</body></html>"
+    )
+    assert detect_block(_response(body=docs, content_type="text/html")) is None
+    price = "<html><body><p>Total price: 1020 USD</p></body></html>"
+    assert detect_block(_response(body=price, content_type="text/html")) is None
+
+
+def test_cloudflare_origin_down_codes() -> None:
+    """520-526 and bare 530 pages mean the site is down, not a block."""
+    for code in range(520, 527):
+        body = f"<title>Example | {code}: Site down</title><h1>Error {code}</h1>"
+        assert detect_block(
+            _response(status=code, body=body, content_type="text/html")
+        ) is None
+    bare_530 = "<title>Error 1016: Origin DNS error</title>"
+    assert detect_block(
+        _response(status=530, body=bare_530, content_type="text/html")
+    ) is None
+    _expect(
+        _cloudflare(status=530, body="<p>Error code: 1020</p>", content_type="text/html"),
+        "cloudflare",
+        "denied",
+        "1020",
+    )
+
+
+def test_datadome() -> None:
+    """DataDome needs the captcha delivery host and its dd script."""
+    body = (
+        '<script>var dd={"host":"geo.captcha-delivery.com"};</script>'
+        '<iframe src="https://geo.captcha-delivery.com/captcha/"></iframe>'
+    )
+    _expect(_response(status=403, body=body, content_type="text/html"), "datadome", "captcha")
+    only_host = '<iframe src="https://geo.captcha-delivery.com/captcha/"></iframe>'
+    assert detect_block(_response(body=only_host, content_type="text/html")) is None
+    assert detect_block(
+        _response(body="<h1>Welcome</h1>", cookies={"datadome": "abc"})
+    ) is None
+
+
+def test_akamai() -> None:
+    """Akamai denies with Access Denied plus Reference # or edgesuite."""
+    ref_body = (
+        "<html><head><title>Access Denied</title></head><body>"
+        "<h1>Access Denied</h1><p>Reference #18.1234abcd.567890</p></body></html>"
+    )
+    _expect(_response(status=403, body=ref_body, content_type="text/html"), "akamai", "denied")
+    edge_body = (
+        "<html><body><h1>Access Denied</h1>"
+        "<script src='https://errors.edgesuite.net/18.abc'></script></body></html>"
+    )
+    _expect(_response(status=403, body=edge_body, content_type="text/html"), "akamai", "denied")
+    assert detect_block(_response(body="<h1>Access Denied</h1>")) is None
+
+
+def test_imperva() -> None:
+    """Imperva challenges via _Incapsula_Resource and denies via incident ID."""
+    challenge = '<script src="/_Incapsula_Resource?SWJIYLWA=123"></script>'
+    _expect(
+        _response(status=403, body=challenge, content_type="text/html"),
+        "imperva",
+        "challenge",
+    )
+    denied = "<title>Request unsuccessful</title><p>Incapsula incident ID: 12345</p>"
+    _expect(
+        _response(status=403, body=denied, content_type="text/html"),
+        "imperva",
+        "denied",
+    )
+    assert detect_block(
+        _response(body="<p>Protected by Imperva.</p>", cookies={"visid_incap_1": "x"})
+    ) is None
+
+
+def test_perimeterx() -> None:
+    """PerimeterX captcha or _pxAppId with a denied title."""
+    captcha = '<div id="px-captcha"></div>'
+    _expect(
+        _response(status=403, body=captcha, content_type="text/html"),
+        "perimeterx",
+        "captcha",
+    )
+    denied = (
+        "<html><head><title>Access Denied</title></head>"
+        "<body><script>window._pxAppId='PX123';</script></body></html>"
+    )
+    _expect(
+        _response(status=403, body=denied, content_type="text/html"),
+        "perimeterx",
+        "denied",
+    )
+    normal = (
+        "<html><head><title>Welcome</title></head>"
+        "<body><script>window._pxAppId='PX123';</script></body></html>"
+    )
+    assert detect_block(
+        _response(body=normal, content_type="text/html", cookies={"_px3": "abc"})
+    ) is None
+
+
+def test_kasada() -> None:
+    """Kasada sends x-kpsdk headers with 403 or 429."""
+    _expect(
+        _response(status=429, headers={"X-KPSDK-CT": "abc"}),
+        "kasada",
+        "challenge",
+    )
+    _expect(
+        _response(status=403, headers={"x-kpsdk-cd": "abc"}),
+        "kasada",
+        "challenge",
+    )
+    assert detect_block(
+        _response(status=200, headers={"x-kpsdk-ct": "abc"}, body="<h1>Hello</h1>")
+    ) is None
+
+
+def test_aws_waf() -> None:
+    """AWS WAF sets x-amzn-waf-action with 202 or 405."""
+    _expect(
+        _response(status=202, headers={"X-Amzn-Waf-Action": "challenge"}),
+        "aws_waf",
+        "challenge",
+    )
+    _expect(
+        _response(status=405, headers={"x-amzn-waf-action": "captcha"}),
+        "aws_waf",
+        "captcha",
+    )
+    assert detect_block(
+        _response(status=200, headers={"x-amzn-waf-action": "challenge"})
+    ) is None
+    assert detect_block(_response(status=202, headers={})) is None
+
+
+def test_rate_limit_and_retry_after() -> None:
+    """429 maps to rate_limit and parses Retry-After in both forms."""
+    block = _expect(_response(status=429), "unknown", "rate_limit")
+    assert block.retry_after is None
+    block = _expect(
+        _response(status=429, headers={"Retry-After": "120"}),
+        "unknown",
+        "rate_limit",
+    )
+    assert block.retry_after == 120.0
+    future = datetime.now(timezone.utc) + timedelta(seconds=60)
+    block = _expect(
+        _response(status=429, headers={"Retry-After": format_datetime(future, usegmt=True)}),
+        "unknown",
+        "rate_limit",
+    )
+    assert block.retry_after is not None
+    assert 50.0 <= block.retry_after <= 61.0
+    block = _expect(
+        _response(status=429, headers={"Retry-After": "soon"}),
+        "unknown",
+        "rate_limit",
+    )
+    assert block.retry_after is None
+    block = _expect(
+        _response(status=429, headers={"Retry-After": "-30"}),
+        "unknown",
+        "rate_limit",
+    )
+    assert block.retry_after == 0.0
+    block = _expect(
+        _response(
+            status=429,
+            body="<p>Error code: 1015</p>",
+            headers={"Retry-After": "30", "server": "cloudflare"},
+            content_type="text/html",
+        ),
+        "cloudflare",
+        "rate_limit",
+        "1015",
+    )
+    assert block.retry_after == 30.0
+
+
+def test_generic_status_rules() -> None:
+    """403 HTML/empty is denied; 403 JSON, 401, 404 and 5xx are not blocks."""
+    _expect(_response(status=403, body="<h1>Forbidden</h1>", content_type="text/html"),
+            "unknown", "denied")
+    _expect(_response(status=403), "unknown", "denied")
+    assert detect_block(
+        _response(
+            status=403,
+            body='{"error":"forbidden"}',
+            content_type="application/json",
+        )
+    ) is None
+    assert detect_block(
+        _response(status=403, body='{"error":"forbidden"}')
+    ) is None
+    assert detect_block(
+        _response(status=401, body='{"error":"unauthorized"}',
+                  content_type="application/json")
+    ) is None
+    assert detect_block(_response(status=404, body="<h1>Not found</h1>",
+                                  content_type="text/html")) is None
+    assert detect_block(_response(status=503, body="<h1>Maintenance</h1>",
+                                  content_type="text/html")) is None
+    assert detect_block(_response(status=500, body="<h1>Oops</h1>",
+                                  content_type="text/html")) is None
+
+
+def test_harmless_keyword_copy() -> None:
+    """A 200 page that merely talks about block phrases is not a block."""
+    body = (
+        "<html><body><h1>Help</h1>"
+        "<p>Access denied? Just a moment... We will verify you are human.</p>"
+        "<p>Cloudflare challenges protect sites from bots.</p></body></html>"
+    )
+    assert detect_block(_response(body=body, content_type="text/html")) is None
+
+
+def test_long_pages_that_only_mention_a_block() -> None:
+    """Articles and normal protected pages are content, whatever words they use."""
+    text = "<p>words</p>" * 2000
+    for extra in (
+        "Sorry, you have been blocked",
+        "<code>window._cf_chl_opt = {}</code>",
+        '<script src="/_Incapsula_Resource?SWJIYLWA=719d"></script>',
+        "<style>#px-captcha{display:none}</style>",
+        "Access Denied, Reference #18.2, errors.edgesuite.net",
+    ):
+        body = f"<html><title>Shop</title>{text}{extra}</html>"
+        assert detect_block(_response(body=body, content_type="text/html")) is None, extra
+
+
+def test_error_codes_of_other_sites() -> None:
+    """A site's own error number is not a Cloudflare code."""
+    page = _response(status=404, body="Error code: 1010", headers={"server": "nginx"})
+    assert detect_block(page) is None
+    api = _response(body='{"error_code":1015}', content_type="application/json")
+    assert detect_block(api) is None
+
+
+def test_small_imperva_challenge() -> None:
+    """Imperva sends its challenge as a tiny page with status 200."""
+    body = '<html><iframe id="main-iframe" src="/_Incapsula_Resource?SWUDNSAI=31"></iframe></html>'
+    _expect(_response(body=body, content_type="text/html"), "imperva", "challenge")
+
+
+def test_content_type_gate() -> None:
+    """Signals in a JSON body do not trigger HTML rules."""
+    body = '<script>window._cf_chl_opt={cType:"managed"}</script>'
+    assert detect_block(
+        _response(body=body, content_type="application/json")
+    ) is None
+    assert detect_block(
+        _response(body=body, content_type="image/png")
+    ) is None
+
+
+def test_body_scan_limit() -> None:
+    """Signals past the first 200 KB are ignored."""
+    body = "a" * 200_001 + "_cf_chl_opt"
+    assert detect_block(_response(body=body, content_type="text/html")) is None
+
+
+def test_large_body_is_fast() -> None:
+    """A 5 MB benign body is handled well under 50 ms."""
+    body = "x" * 5_000_000
+    response = _response(body=body, content_type="text/html")
+    start = time.perf_counter()
+    block = detect_block(response)
+    elapsed = time.perf_counter() - start
+    assert block is None
+    assert elapsed < 0.050, f"took {elapsed * 1000:.1f} ms"
+
+
+def main() -> None:
+    """Run all detection checks without network or optional extras."""
+    test_cloudflare_header_challenge()
+    test_cloudflare_body_challenge()
+    test_cloudflare_browser_empty_headers()
+    test_cloudflare_jsd_script_is_not_block()
+    test_cloudflare_turnstile_is_not_block()
+    test_cloudflare_ip_ban_codes()
+    test_cloudflare_rate_limit_and_denied_codes()
+    test_cloudflare_plain_text_and_json_error_bodies()
+    test_cloudflare_codes_do_not_match_prose_or_prices()
+    test_cloudflare_origin_down_codes()
+    test_datadome()
+    test_akamai()
+    test_imperva()
+    test_perimeterx()
+    test_kasada()
+    test_aws_waf()
+    test_rate_limit_and_retry_after()
+    test_generic_status_rules()
+    test_harmless_keyword_copy()
+    test_long_pages_that_only_mention_a_block()
+    test_error_codes_of_other_sites()
+    test_small_imperva_challenge()
+    test_content_type_gate()
+    test_body_scan_limit()
+    test_large_body_is_fast()
+    print("Detect checks passed.")
+
+
+if __name__ == "__main__":
+    main()
