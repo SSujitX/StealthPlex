@@ -7,13 +7,11 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 from urllib.parse import urlencode, urlsplit
-
-T = TypeVar("T")
 
 BROWSER_LOCK = threading.Lock()
 
@@ -137,25 +135,6 @@ def virtual_display() -> Iterator[bool]:
                 os.environ["DISPLAY"] = previous_display
             _OWN_DISPLAY = previous_own
         _stop_process(process)
-
-
-def run_in_thread(job: Callable[[], T]) -> T:
-    """Run a sync browser in its own thread, so it also works inside asyncio."""
-    result: list[T] = []
-    failure: list[BaseException] = []
-
-    def work() -> None:
-        try:
-            result.append(job())
-        except BaseException as exc:
-            failure.append(exc)
-
-    thread = threading.Thread(target=work, name="StealthPlex-browser", daemon=True)
-    thread.start()
-    thread.join()
-    if failure:
-        raise failure[0]
-    return result[0]
 
 
 def with_params(url: str, params: dict[str, Any] | None) -> str:

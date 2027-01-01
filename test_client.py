@@ -610,6 +610,7 @@ def test_proxy_password_stays_secret() -> None:
         ("http://alice:p%2Fss@h:1", "failed alice:p%2fss@h:1", "failed ***:***@h:1"),
         ("http://a:a@h:1", "password a at //a:a@h:1", "p***ssword *** ***t //***:***@h:1"),
         ("bob:pw@h:1", "the bobsled, bob:pw@h:1", "the bobsled, ***:***@h:1"),
+        ("http://bob:pw@h:1", "{'username': 'Bob'} (bob)", "{'username': '***'} (***)"),
         ("http://h:1", "failed http://h:1", "failed http://h:1"),
     ):
         assert redact(text, proxy) == clean, (proxy, redact(text, proxy))

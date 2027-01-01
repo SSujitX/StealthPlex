@@ -12,17 +12,16 @@ from pathlib import Path
 from typing import Any
 
 from StealthPlex.browsers import with_params
-from StealthPlex.cookies import cookie_matches, cookies_from_browser, request_cookies
+from StealthPlex.cookies import browser_cookies, cookie_matches, cookies_from_browser
 from StealthPlex.exceptions import EngineUnavailable, FetchError
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
-from StealthPlex.processes import run_worker
+from StealthPlex.processes import STOP_TIME, run_worker
 from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
 
 MIN_CAMOUCAT_VERSION: tuple[int, int] = (0, 5)
 MARKER_FILENAME = ".stealthplex_camoucat.json"
-START_TIME = 30.0
 _WORKER_SCRIPT = Path(__file__).with_name("worker.py")
 
 
@@ -30,7 +29,7 @@ def stealthplex_home() -> Path:
     """Return StealthPlex state directory, honoring STEALTHPLEX_HOME."""
     override = os.environ.get("STEALTHPLEX_HOME", "").strip()
     if override:
-        return Path(override).expanduser()
+        return Path(override).expanduser().absolute()
     return Path.home() / ".stealthplex"
 
 
@@ -119,23 +118,6 @@ def resolve_camoucat_python() -> str | None:
     return None
 
 
-def _job_cookies(url: str, cookies: dict[str, str] | None, known: tuple[Cookie, ...]) -> list[Any]:
-    """Convert cookies to the form Playwright takes, each on its own domain."""
-    found: list[dict[str, Any]] = []
-    for cookie in (*known, *request_cookies(url, cookies)):
-        record: dict[str, Any] = {
-            "name": cookie.name,
-            "value": cookie.value,
-            "domain": cookie.domain if cookie.host_only else f".{cookie.domain}",
-            "path": cookie.path,
-            "secure": cookie.secure,
-        }
-        if cookie.expires:
-            record["expires"] = cookie.expires
-        found.append(record)
-    return found
-
-
 class CamoucatEngine:
     """Camoucat browser engine adapter running in an isolated subprocess."""
 
@@ -144,12 +126,12 @@ class CamoucatEngine:
         *,
         worker_script: Path | None = None,
         python_executable: str | None = None,
-        start_time: float = START_TIME,
+        stop_time: float = STOP_TIME,
     ) -> None:
         """Initialize adapter with optional custom worker or Python path."""
         self._worker_script = worker_script or _WORKER_SCRIPT
         self._python_executable = python_executable
-        self._start_time = start_time
+        self._stop_time = stop_time
 
     @property
     def id(self) -> EngineId:
@@ -196,12 +178,12 @@ class CamoucatEngine:
         job = {
             "url": target,
             "proxy": proxy,
-            "cookies": _job_cookies(url, cookies, cookie_list),
+            "cookies": browser_cookies(url, cookies, cookie_list),
             "timeout": seconds,
             "headless": headless,
             "solve": solve,
         }
-        result = self._run_worker(python, job, seconds + self._start_time)
+        result = self._run_worker(python, job, seconds + self._stop_time)
         if not result.get("ok"):
             raise FetchError(f"camoucat: {redact(str(result.get('error')), proxy)}")
         html = str(result["html"])

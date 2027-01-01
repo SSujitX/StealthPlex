@@ -1,27 +1,21 @@
 from __future__ import annotations
 
-import json as json_module
-import os
-import time
-from contextlib import suppress
+import sys
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from StealthPlex.browsers import run_in_thread, virtual_display, with_params
-from StealthPlex.cookies import cookie_matches, cookies_from_browser, request_cookies
+from StealthPlex.browsers import virtual_display, with_params
+from StealthPlex.cookies import browser_cookies, cookie_matches, cookies_from_browser
 from StealthPlex.engines.base import is_importable
 from StealthPlex.exceptions import FetchError
 from StealthPlex.identity import Cookie, Identity
+from StealthPlex.network import redact
+from StealthPlex.processes import STOP_TIME, run_worker
 from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
 
-_CHALLENGE = "_cf_chl_opt"
-_BRANDS_JS = "JSON.stringify(navigator.userAgentData || null)"
-_STATUS_JS = (
-    "(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0"
-)
-# Which document is open: its start time, or 0 while it still loads.
-_DOCUMENT_JS = "document.readyState === 'loading' ? 0 : performance.timeOrigin"
+_WORKER_SCRIPT = Path(__file__).with_name("worker.py")
 _BAD_CRED_CHARS = frozenset(':@\"\\\r\n')
 
 
@@ -64,75 +58,20 @@ def _proxy_options(proxy: str) -> dict[str, Any]:
     return {"proxy": f"socks5://{host}:{port}"}
 
 
-def _start_browser(**options: Any) -> Any:
-    """Open Chrome in direct CDP mode; raises ImportError when extra is missing."""
-    from seleniumbase import sb_cdp
-
-    return sb_cdp.Chrome("about:blank", **options)
-
-
-def _identity(sb: Any) -> Identity:
-    """Read user agent and client hints from the running browser."""
-    hints: dict[str, str] = {}
-    with suppress(Exception):
-        found = json_module.loads(sb.evaluate(_BRANDS_JS)) or {}
-        brands = ", ".join(f'"{b["brand"]}";v="{b["version"]}"' for b in found["brands"])
-        hints = {
-            "sec-ch-ua": brands,
-            "sec-ch-ua-mobile": "?1" if found["mobile"] else "?0",
-            "sec-ch-ua-platform": f'"{found["platform"]}"',
-        }
-    return Identity(str(sb.get_user_agent()), hints)
-
-
-def _wait_for_page(sb: Any, seconds: float, *, solve: bool) -> str:
-    """Return the page source once the challenge is gone or time is up."""
-    deadline = time.monotonic() + seconds
-    next_click = time.monotonic() + 2.0
-    source = ""
-    while True:
-        with suppress(Exception):
-            opened = sb.evaluate(_DOCUMENT_JS)
-            source = sb.get_page_source() or source
-            # A passed check loads the next page, maybe just while its source is read.
-            whole = isinstance(opened, (int, float)) and opened > 0
-            if whole and _CHALLENGE not in source and sb.evaluate(_DOCUMENT_JS) == opened:
-                return source
-        if time.monotonic() >= deadline:
-            return source
-        if solve and time.monotonic() >= next_click:
-            with suppress(Exception):
-                sb.solve_captcha()
-            next_click = time.monotonic() + 4.0
-        time.sleep(0.4)
-
-
-def _refuse_downloads(sb: Any) -> None:
-    """Stop Chrome from saving files in the folder the program runs in."""
-    from mycdp import browser
-
-    with suppress(Exception):
-        sb.loop.run_until_complete(sb.page.send(browser.set_download_behavior("deny")))
-
-
-def _set_cookies(sb: Any, cookies: tuple[Cookie, ...]) -> None:
-    """Give the browser the cookies that belong to the page, with their scope."""
-    from mycdp import network
-
-    if not cookies:
-        return
-    params = [
-        network.CookieParam(
-            name=c.name, value=c.value, path=c.path, secure=c.secure,
-            domain=c.domain if c.host_only else f".{c.domain}",
-        )
-        for c in cookies
-    ]
-    sb.loop.run_until_complete(sb.page.send(network.set_cookies(params)))
-
-
 class SeleniumBaseEngine:
-    """seleniumbase engine adapter; direct CDP browser for StealthPlex fallback chain."""
+    """seleniumbase engine adapter running Chrome in an isolated subprocess."""
+
+    def __init__(
+        self,
+        *,
+        worker_script: Path | None = None,
+        python_executable: str | None = None,
+        stop_time: float = STOP_TIME,
+    ) -> None:
+        """Initialize adapter with optional custom worker or Python path."""
+        self._worker_script = worker_script or _WORKER_SCRIPT
+        self._python_executable = python_executable or sys.executable
+        self._stop_time = stop_time
 
     @property
     def id(self) -> EngineId:
@@ -173,51 +112,38 @@ class SeleniumBaseEngine:
                 f"seleniumbase is browser-based; {method.upper()} not supported"
             )
         target = with_params(url, params)
-        known = (*cookie_list, *request_cookies(url, cookies))
-        solve = solve_captcha and solve_cloudflare
-        options: dict[str, Any] = {}
-        if proxy is not None:
-            options.update(_proxy_options(proxy))
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            options["sandbox"] = False
-
-        def fetch() -> Response:
-            with virtual_display() as visible:
-                hidden = headless if headless is not None else not visible
-                sb = _start_browser(headless=hidden, headed=not hidden, **options)
-                try:
-                    _refuse_downloads(sb)
-                    _set_cookies(sb, known)
-                    sb.get(target)
-                    text = _wait_for_page(sb, timeout or 60.0, solve=solve)
-                    return self._response(sb, text, target)
-                finally:
-                    with suppress(Exception):
-                        sb.driver.stop()
-                    with suppress(OSError):
-                        os.rmdir("downloaded_files")
-
-        return run_in_thread(fetch)
-
-    def _response(self, sb: Any, text: str, target: str) -> Response:
-        """Build StealthPlex Response from the open page."""
-        if str(sb.evaluate("document.URL")).startswith("chrome-error:"):
-            raise RuntimeError("the browser could not load the page")
-        final_url = str(sb.get_current_url() or target)
-        found = cookies_from_browser(sb.get_all_cookies())
-        status = 0
-        with suppress(Exception):
-            status = int(sb.evaluate(_STATUS_JS))
+        seconds = timeout or 60.0
+        with virtual_display() as visible:
+            job = {
+                "url": target,
+                "options": _proxy_options(proxy) if proxy is not None else {},
+                "cookies": browser_cookies(url, cookies, cookie_list),
+                "timeout": seconds,
+                "headless": headless if headless is not None else not visible,
+                "solve": solve_captcha and solve_cloudflare,
+            }
+            result = run_worker(
+                self.id,
+                self._python_executable,
+                self._worker_script,
+                job,
+                seconds + self._stop_time,
+                proxy=proxy,
+            )
+        if not result.get("ok"):
+            raise FetchError(f"seleniumbase: {redact(str(result.get('error')), proxy)}")
+        html, final_url = str(result["html"]), str(result["url"])
+        found = cookies_from_browser(result["cookies"])
         return Response(
-            status_code=status or 200,
+            status_code=int(result["status"]) or 200,
             headers={},
-            content=text.encode("utf-8", errors="replace"),
-            text=text,
+            content=html.encode("utf-8", errors="replace"),
+            text=html,
             url=final_url,
             cookies={c.name: c.value for c in found if cookie_matches(c, final_url)},
             engine=self.id,
             handle=None,
             attempts=(self.id,),
-            identity=_identity(sb),
+            identity=Identity(str(result["user_agent"]), dict(result["client_hints"])),
             cookie_list=found,
         )

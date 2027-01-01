@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from StealthPlex.browsers import has_chrome, virtual_display, with_params
-from StealthPlex.cookies import cookie_matches, cookies_from_browser, request_cookies
+from StealthPlex.cookies import browser_cookies, cookie_matches, cookies_from_browser
 from StealthPlex.engines.base import is_importable
 from StealthPlex.exceptions import EngineUnavailable, FetchError
 from StealthPlex.identity import Cookie, Identity
@@ -19,7 +19,6 @@ from StealthPlex.types import EngineId, EngineKind
 if TYPE_CHECKING:
     from scrapling.engines.toolbelt.custom import Response as ScraplingResponse
 
-START_TIME = 30.0
 _WORKER_SCRIPT = Path(__file__).with_name("worker.py")
 
 
@@ -71,20 +70,6 @@ def _identity(upstream: ScraplingResponse) -> Identity | None:
     return Identity(sent["user-agent"], hints)
 
 
-def _browser_cookie(cookie: Cookie) -> dict[str, Any]:
-    """Convert a Cookie to the form Playwright based browsers take."""
-    record: dict[str, Any] = {
-        "name": cookie.name,
-        "value": cookie.value,
-        "domain": cookie.domain if cookie.host_only else f".{cookie.domain}",
-        "path": cookie.path,
-        "secure": cookie.secure,
-    }
-    if cookie.expires:
-        record["expires"] = cookie.expires
-    return record
-
-
 def _decode_body(body_b64: str, encoding: str) -> tuple[bytes, str]:
     """Decode base64 response bytes and text using encoding with UTF-8 fallback."""
     content = base64.b64decode(body_b64) if body_b64 else b""
@@ -114,13 +99,11 @@ class ScraplingEngine:
         *,
         worker_script: Path | None = None,
         python_executable: str | None = None,
-        start_time: float = START_TIME,
     ) -> None:
         """Initialize adapter with optional custom worker or Python path."""
         self._worker_script = worker_script or _WORKER_SCRIPT
         self._custom_worker = worker_script is not None or python_executable is not None
         self._python_executable = python_executable
-        self._start_time = start_time
 
     @property
     def id(self) -> EngineId:
@@ -165,7 +148,6 @@ class ScraplingEngine:
         target = with_params(url, params)
         seconds = timeout or 60.0
         solve = solve_captcha and solve_cloudflare
-        job_cookies = [_browser_cookie(c) for c in (*cookie_list, *request_cookies(url, cookies))]
         python = self._python_executable or sys.executable
         with virtual_display() as visible:
             hidden = headless if headless is not None else not visible
@@ -175,7 +157,7 @@ class ScraplingEngine:
                 "solve_cloudflare": solve,
                 "real_chrome": has_chrome(),
                 "timeout_ms": int(seconds * 1000),
-                "cookies": job_cookies,
+                "cookies": browser_cookies(url, cookies, cookie_list),
                 "proxy": proxy,
             }
             env = dict(os.environ)
@@ -184,7 +166,7 @@ class ScraplingEngine:
                 python,
                 self._worker_script,
                 job,
-                seconds + self._start_time,
+                seconds,
                 env=env,
                 proxy=proxy,
             )

@@ -136,6 +136,25 @@ def request_cookies(url: str, cookies: dict[str, str] | None) -> list[Cookie]:
     return [Cookie(str(k), str(v), host, host_only=True) for k, v in (cookies or {}).items()]
 
 
+def browser_cookies(
+    url: str, cookies: dict[str, str] | None, known: tuple[Cookie, ...]
+) -> list[dict[str, Any]]:
+    """Convert cookies to the form browsers take, each on its own domain."""
+    found: list[dict[str, Any]] = []
+    for cookie in (*known, *request_cookies(url, cookies)):
+        record: dict[str, Any] = {
+            "name": cookie.name,
+            "value": cookie.value,
+            "domain": cookie.domain if cookie.host_only else f".{cookie.domain}",
+            "path": cookie.path,
+            "secure": cookie.secure,
+        }
+        if cookie.expires:
+            record["expires"] = cookie.expires
+        found.append(record)
+    return found
+
+
 def cookie_jar(
     url: str, cookies: dict[str, str] | None, cookie_list: tuple[Cookie, ...]
 ) -> CookieJar:

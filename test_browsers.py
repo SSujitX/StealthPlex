@@ -23,11 +23,9 @@ from StealthPlex.engines.camoucat import CamoucatEngine
 from StealthPlex.engines.camoucat import worker as camoucat_worker
 from StealthPlex.engines.scrapling import ScraplingEngine, response_from_scrapling
 from StealthPlex.engines.scrapling import worker as scrapling_worker
-from StealthPlex.engines.seleniumbase.engine import (
-    SeleniumBaseEngine,
-    _proxy_options,
-    _wait_for_page,
-)
+from StealthPlex.engines.seleniumbase import SeleniumBaseEngine
+from StealthPlex.engines.seleniumbase import worker as seleniumbase_worker
+from StealthPlex.engines.seleniumbase.engine import _proxy_options
 from StealthPlex.exceptions import EngineUnavailable, FetchError
 from StealthPlex.identity import Cookie, Identity
 
@@ -111,13 +109,13 @@ if mode == "hang_with_child":
     time.sleep(60)
 """
 
-_FAKE_CAMOUCAT_WORKER = r"""
+_FAKE_PAGE_WORKER = r"""
 import json
 import os
 import sys
 
 job = json.loads(sys.stdin.read())
-final_url = os.environ.get("FAKE_CAMOUCAT_FINAL_URL", job["url"])
+final_url = os.environ.get("FAKE_FINAL_URL", job["url"])
 result = {
     "ok": True,
     "status": 200,
@@ -132,6 +130,7 @@ result = {
         {"name": "other", "value": "5", "domain": ".other.com", "path": "/"},
     ],
     "user_agent": "Mozilla/5.0 Firefox/159.0",
+    "client_hints": {"sec-ch-ua-mobile": "?0"},
 }
 sys.stdout.write("unterminated noise")
 sys.stdout.write("\nSTEALTHPLEX_RESULT " + json.dumps(result) + "\n")
@@ -177,7 +176,6 @@ def test_scrapling_worker_success_display_and_identity() -> None:
         engine = ScraplingEngine(
             worker_script=worker,
             python_executable=sys.executable,
-            start_time=2.0,
         )
 
         class _FakeXvfb:
@@ -261,7 +259,6 @@ def test_scrapling_worker_timeout_kills_process_tree() -> None:
         engine = ScraplingEngine(
             worker_script=worker,
             python_executable=sys.executable,
-            start_time=0.1,
         )
         proxy = "http://alice:S3cr3t%21Pass@proxy.test:8080"
         env = {
@@ -271,7 +268,7 @@ def test_scrapling_worker_timeout_kills_process_tree() -> None:
         start = time.monotonic()
         with mock.patch.dict(os.environ, env, clear=False):
             try:
-                engine.request("GET", "https://slow.test/", proxy=proxy, timeout=0.6)
+                engine.request("GET", "https://slow.test/", proxy=proxy, timeout=1.0)
             except FetchError as exc:
                 msg = str(exc)
                 assert "timed out" in msg.lower()
@@ -368,37 +365,21 @@ def test_cookie_filtering_all_three_engines() -> None:
     ]
 
     # 1. SeleniumBase: evilshop.com must NOT receive shop.com cookies
-    class _FakeSB:
-        def __init__(self, current_url: str) -> None:
-            self._url = current_url
-
-        def evaluate(self, script: str) -> Any:
-            if "document.URL" in script:
-                return self._url
-            if "userAgentData" in script:
-                return "null"
-            return 200
-
-        def get_current_url(self) -> str:
-            return self._url
-
-        def get_all_cookies(self) -> list[dict[str, Any]]:
-            return raw_cookies
-
-        def get_user_agent(self) -> str:
-            return "Mozilla/5.0 Chrome/159.0.0.0"
-
-    sb_engine = SeleniumBaseEngine()
-    evil_resp = sb_engine._response(_FakeSB("https://evilshop.com/cart"), "<html/>", "")
-    assert evil_resp.cookies == {}, f"evilshop.com leaked cookies: {evil_resp.cookies}"
-    assert len(evil_resp.cookie_list) == 5
-
-    shop_resp = sb_engine._response(_FakeSB("https://www.shop.com/cart"), "<html/>", "")
-    assert shop_resp.cookies == {"wide": "1", "exact": "2"}
-    assert len(shop_resp.cookie_list) == 5
-
-    http_resp = sb_engine._response(_FakeSB("http://www.shop.com/cart"), "<html/>", "")
-    assert http_resp.cookies == {"exact": "2"}
+    with tempfile.TemporaryDirectory() as tmp:
+        worker = _write_script(Path(tmp), "fake_seleniumbase.py", _FAKE_PAGE_WORKER)
+        sb_engine = SeleniumBaseEngine(worker_script=worker)
+        for page, expected in (
+            ("https://evilshop.com/cart", {}),
+            ("https://www.shop.com/cart", {"wide": "1", "exact": "2"}),
+            ("http://www.shop.com/cart", {"exact": "2"}),
+        ):
+            with mock.patch.dict(os.environ, {"FAKE_FINAL_URL": page}, clear=False):
+                sb_resp = sb_engine.request("GET", "https://www.shop.com/cart", timeout=5.0)
+            assert sb_resp.cookies == expected, (page, sb_resp.cookies)
+            assert sb_resp.url == page and len(sb_resp.cookie_list) == 5
+            assert sb_resp.identity == Identity(
+                "Mozilla/5.0 Firefox/159.0", {"sec-ch-ua-mobile": "?0"}
+            )
 
     # 2. Scrapling response_from_scrapling
     class _FakeScraplingResp:
@@ -416,11 +397,11 @@ def test_cookie_filtering_all_three_engines() -> None:
 
     # 3. Camoucat: host_only cookie for shop.com must NOT match www.shop.com
     with tempfile.TemporaryDirectory() as tmp:
-        worker = _write_script(Path(tmp), "fake_camoucat.py", _FAKE_CAMOUCAT_WORKER)
+        worker = _write_script(Path(tmp), "fake_camoucat.py", _FAKE_PAGE_WORKER)
         cam_engine = CamoucatEngine(worker_script=worker, python_executable=sys.executable)
         with mock.patch.dict(
             os.environ,
-            {"FAKE_CAMOUCAT_FINAL_URL": "https://www.shop.com/cart"},
+            {"FAKE_FINAL_URL": "https://www.shop.com/cart"},
             clear=False,
         ):
             cam_resp = cam_engine.request("GET", "https://www.shop.com/cart", timeout=5.0)
@@ -641,19 +622,20 @@ def test_seleniumbase_wait_for_page_ready_state() -> None:
         def solve_captcha(self) -> None:
             pass
 
-    with mock.patch("StealthPlex.engines.seleniumbase.engine.time.sleep"):
+    wait_for_page = seleniumbase_worker._wait_for_page
+    with mock.patch.object(seleniumbase_worker.time, "sleep"):
         loading = _FakeSB([None, 0, RuntimeError("no page"), 100.5, 100.5], ["a", "b", "c", "ok"])
-        assert _wait_for_page(loading, 5.0, solve=False) == "ok"
+        assert wait_for_page(loading, time.monotonic() + 5, False) == "ok"
 
         # The check is passed between the first question and the source.
         replaced = _FakeSB([100.5, 200.5, 200.5, 200.5], ["half a page", "whole page"])
-        assert _wait_for_page(replaced, 5.0, solve=False) == "whole page"
+        assert wait_for_page(replaced, time.monotonic() + 5, False) == "whole page"
 
         sb_stuck_none = _FakeSB([], [])
         sb_stuck_none.evaluate = lambda _s: None  # type: ignore[method-assign]
         sb_stuck_none.get_page_source = lambda: "x"  # type: ignore[method-assign]
         start = time.monotonic()
-        _wait_for_page(sb_stuck_none, 0.15, solve=False)
+        wait_for_page(sb_stuck_none, start + 0.15, False)
         assert time.monotonic() - start >= 0.12
 
 
@@ -685,35 +667,6 @@ def test_camoucat_worker_leading_newline() -> None:
     lines = [ln for ln in written.splitlines() if ln.startswith("STEALTHPLEX_RESULT ")]
     assert len(lines) == 1
     assert json.loads(lines[0].removeprefix("STEALTHPLEX_RESULT "))["ok"] is True
-
-
-def test_crashed_worker_leaves_no_child_linux() -> None:
-    """A browser that outlives its crashed worker is stopped as well."""
-    if sys.platform == "win32":
-        print("  skipped test_crashed_worker_leaves_no_child_linux: needs process groups")
-        return
-    with tempfile.TemporaryDirectory() as folder:
-        note = Path(folder) / "child"
-        script = Path(folder) / "crash.py"
-        script.write_text(
-            "import os, subprocess, sys\n"
-            "quiet = subprocess.DEVNULL\n"
-            "child = subprocess.Popen(['sleep', '60'], stdout=quiet, stderr=quiet)\n"
-            f"open({str(note)!r}, 'w').write(str(child.pid))\n"
-            "os._exit(3)\n",
-            encoding="utf-8",
-        )
-        try:
-            processes.run_worker("fake", sys.executable, script, {}, 10.0)
-        except FetchError as exc:
-            assert "exit 3" in str(exc), exc
-        else:
-            raise AssertionError("a crash must raise")
-        state = Path(f"/proc/{note.read_text()}/stat")
-        deadline = time.monotonic() + 3.0
-        while state.exists() and state.read_text().split()[2] != "Z":
-            assert time.monotonic() < deadline, "the child is still running"
-            time.sleep(0.05)
 
 
 def test_kill_process_tree_linux() -> None:
@@ -795,52 +748,6 @@ def test_solve_flags_all_three_engines() -> None:
         (False, False, False),
     )
 
-    # 1. SeleniumBase
-    class _FakeSB:
-        class _Driver:
-            def stop(self) -> None:
-                pass
-
-        driver = _Driver()
-
-        def get(self, _url: str) -> None:
-            pass
-
-        def evaluate(self, script: str) -> Any:
-            if "document.URL" in script:
-                return "https://example.test/"
-            return "null" if "userAgentData" in script else 200
-
-        def get_current_url(self) -> str:
-            return "https://example.test/"
-
-        def get_all_cookies(self) -> list[dict[str, Any]]:
-            return []
-
-        def get_user_agent(self) -> str:
-            return "Mozilla/5.0 Chrome/159.0.0.0"
-
-    sb_seen: list[bool] = []
-
-    def _capture_wait(_sb: Any, _secs: float, *, solve: bool) -> str:
-        sb_seen.append(solve)
-        return "<html>ok</html>"
-
-    sb_engine = SeleniumBaseEngine()
-    sb_mod = "StealthPlex.engines.seleniumbase.engine"
-    with (
-        mock.patch(f"{sb_mod}._start_browser", return_value=_FakeSB()),
-        mock.patch(f"{sb_mod}._refuse_downloads"),
-        mock.patch(f"{sb_mod}._set_cookies"),
-        mock.patch(f"{sb_mod}._wait_for_page", side_effect=_capture_wait),
-    ):
-        for sc, cf, expected in combos:
-            sb_engine.request(
-                "GET", "https://example.test/", solve_captcha=sc, solve_cloudflare=cf
-            )
-            assert sb_seen[-1] is expected
-
-    # 2. Scrapling & 3. Camoucat
     with tempfile.TemporaryDirectory() as tmp:
         sc_worker = _write_script(Path(tmp), "fake_sc.py", _FAKE_SCRAPLING_WORKER)
         sc_engine = ScraplingEngine(worker_script=sc_worker, python_executable=sys.executable)
@@ -855,17 +762,163 @@ def test_solve_flags_all_three_engines() -> None:
                 )
                 assert json.loads(resp.text)["solve_cloudflare"] is expected
 
-        cam_worker = _write_script(Path(tmp), "fake_cam.py", _FAKE_CAMOUCAT_WORKER)
-        cam_engine = CamoucatEngine(worker_script=cam_worker, python_executable=sys.executable)
-        for sc, cf, expected in combos:
-            resp = cam_engine.request(
-                "GET",
-                "https://www.shop.com/cart",
-                timeout=5.0,
-                solve_captcha=sc,
-                solve_cloudflare=cf,
-            )
-            assert json.loads(resp.text)["solve"] is expected
+        page_worker = _write_script(Path(tmp), "fake_page.py", _FAKE_PAGE_WORKER)
+        for engine in (
+            SeleniumBaseEngine(worker_script=page_worker),
+            CamoucatEngine(worker_script=page_worker, python_executable=sys.executable),
+        ):
+            for sc, cf, expected in combos:
+                resp = engine.request(
+                    "GET",
+                    "https://www.shop.com/cart",
+                    timeout=5.0,
+                    solve_captcha=sc,
+                    solve_cloudflare=cf,
+                )
+                assert json.loads(resp.text)["solve"] is expected
+
+
+def test_seleniumbase_worker_describes_the_page() -> None:
+    """The worker returns JSON-safe cookies and hints, and always closes Chrome."""
+    class _Cookie:
+        name, value, domain, path, secure, expires = "a", "1", ".shop.com", "/", True, -1
+
+    class _FakeSB:
+        def __init__(self, url: str) -> None:
+            self.url, self.stopped = url, False
+            self.driver = self
+
+        def stop(self) -> None:
+            self.stopped = True
+
+        def get(self, _url: str) -> None:
+            pass
+
+        def evaluate(self, script: str) -> Any:
+            if "document.URL" in script:
+                return self.url
+            if "userAgentData" in script:
+                return json.dumps(
+                    {
+                        "brands": [{"brand": "Chromium", "version": "159"}],
+                        "mobile": False,
+                        "platform": "Linux",
+                    }
+                )
+            return 200
+
+        def get_page_source(self) -> str:
+            return "<html>ok</html>"
+
+        def get_current_url(self) -> str:
+            return self.url
+
+        def get_all_cookies(self) -> list[_Cookie]:
+            return [_Cookie()]
+
+        def get_user_agent(self) -> str:
+            return "Mozilla/5.0 Chrome/159.0.0.0"
+
+    job = {"url": "https://shop.com/", "headless": True, "timeout": 5.0, "solve": False}
+    for url, works in (("https://shop.com/", True), ("chrome-error://chromewebdata/", False)):
+        sb = _FakeSB(url)
+        with (
+            mock.patch.object(seleniumbase_worker, "_start_browser", return_value=sb),
+            mock.patch.object(seleniumbase_worker, "_refuse_downloads"),
+            mock.patch.object(seleniumbase_worker, "_STARTED", time.monotonic()),
+        ):
+            try:
+                result = json.loads(json.dumps(seleniumbase_worker._run(job)))
+            except RuntimeError as exc:
+                assert not works and "could not load" in str(exc)
+            else:
+                assert works and result["html"] == "<html>ok</html>" and result["status"] == 200
+                assert result["cookies"][0]["domain"] == ".shop.com"
+                assert result["client_hints"]["sec-ch-ua"] == '"Chromium";v="159"'
+        assert sb.stopped, url
+
+
+def test_browser_time_limits() -> None:
+    """The start of a browser counts as its time; only closing it gets a little extra."""
+    for module, engine, extra in (
+        ("seleniumbase", SeleniumBaseEngine(), processes.STOP_TIME),
+        ("camoucat", CamoucatEngine(python_executable=sys.executable), processes.STOP_TIME),
+        ("scrapling", ScraplingEngine(python_executable=sys.executable), 0.0),
+    ):
+        run = mock.Mock(return_value={"ok": False, "error": "stop here"})
+        with mock.patch(f"StealthPlex.engines.{module}.engine.run_worker", run):
+            try:
+                engine.request("GET", "https://example.test/", timeout=20.0)
+            except FetchError as exc:
+                assert "stop here" in str(exc)
+        assert run.call_args.args[4] == 20.0 + extra, (module, run.call_args)
+
+
+_LEAVES_PROCESSES = r"""
+import json, os, subprocess, sys, tempfile, time
+job = json.loads(sys.stdin.read())
+note = job["note"]
+sleeper = "import time; time.sleep(60)"
+if job["middle"]:
+    # The middle process ends at once, so its child has no living parent.
+    code = (
+        "import subprocess, sys; child = subprocess.Popen([sys.executable, '-c', "
+        f"{sleeper!r}]); open({note!r}, 'w').write(str(child.pid))"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+else:
+    child = subprocess.Popen([sys.executable, "-c", sleeper])
+    open(note, "w").write(str(child.pid))
+with open(os.path.join(tempfile.mkdtemp(), "profile"), "w") as file:
+    file.write("x")
+open("secret.txt", "w").write("x")
+if job["end"] == "result":
+    folder = [os.getcwd(), tempfile.gettempdir()]
+    print("STEALTHPLEX_RESULT " + json.dumps({"ok": True, "folder": folder}), flush=True)
+if job["end"] == "hang":
+    time.sleep(60)
+os._exit(3 if job["end"] == "crash" else 0)
+"""
+
+
+def test_worker_leaves_nothing_behind() -> None:
+    """However a worker ends, no process, file or open output of it stays."""
+    with tempfile.TemporaryDirectory() as tmp:
+        script = _write_script(Path(tmp), "leaves.py", _LEAVES_PROCESSES)
+        before = set(os.listdir("."))
+        for end in ("result", "crash", "hang"):
+            for middle in (False, True):
+                note = Path(tmp) / f"{end}{middle}"
+                folder = tempfile.mkdtemp()
+                job = {"note": str(note), "middle": middle, "end": end}
+                start = time.monotonic()
+                with mock.patch.object(processes.tempfile, "mkdtemp", return_value=folder):
+                    try:
+                        result = processes.run_worker("fake", sys.executable, script, job, 3.0)
+                    except FetchError as exc:
+                        expected = {"crash": "exit 3", "hang": "timed out after 3 s"}[end]
+                        assert expected in str(exc), exc
+                    else:
+                        assert end == "result"
+                        names = [os.path.basename(path) for path in result["folder"]]
+                        assert names == [os.path.basename(folder)] * 2, names
+                # The child keeps the output of the worker open for a minute.
+                assert time.monotonic() - start < 8.0, (end, middle)
+                assert not os.path.exists(folder), (end, middle)
+                child = int(note.read_text(encoding="utf-8"))
+                deadline = time.monotonic() + 3.0
+                while _pid_alive(child) and not _is_zombie(child):
+                    assert time.monotonic() < deadline, f"{end} {middle}: {child} still runs"
+                    time.sleep(0.05)
+        assert set(os.listdir(".")) == before
+
+
+def _is_zombie(pid: int) -> bool:
+    """True on Linux for an ended process nobody has asked about yet."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split()[2] == "Z"
+    except OSError:
+        return False
 
 
 def main() -> None:

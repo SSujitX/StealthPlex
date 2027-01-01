@@ -48,7 +48,7 @@ def redact(text: str, proxy: str | None) -> str:
         for form in sorted(forms, key=len, reverse=True):
             pattern = re.escape(form)
             if is_name and len(plain) <= 3:
-                # So short a name would also hit normal words.
-                pattern = rf"(?<![a-z0-9]){pattern}(?=[:@])"
+                # So short a name would also hit parts of normal words.
+                pattern = rf"(?<![a-z0-9]){pattern}(?![a-z0-9])"
             text = re.sub(pattern, "***", text, flags=re.IGNORECASE)
     return text

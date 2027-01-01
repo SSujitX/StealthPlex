@@ -11,6 +11,8 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 RESULT_PREFIX = "STEALTHPLEX_RESULT "
+# Starting the browser counts as time of the job.
+_STARTED = time.monotonic()
 _CHALLENGE = "_cf_chl_opt"
 # Which document is open: its start time, or 0 while it still loads.
 _DOCUMENT_JS = "document.readyState === 'loading' ? 0 : performance.timeOrigin"
@@ -92,8 +94,9 @@ def _run(job: dict[str, Any]) -> dict[str, Any]:
                     documents.append(response)
 
         page.on("response", keep)
-        deadline = time.monotonic() + float(job["timeout"])
-        page.goto(job["url"], timeout=job["timeout"] * 1000, wait_until="domcontentloaded")
+        deadline = _STARTED + float(job["timeout"])
+        left = max(1.0, deadline - time.monotonic())
+        page.goto(job["url"], timeout=left * 1000, wait_until="domcontentloaded")
         html = _wait_for_page(page, deadline, bool(job.get("solve", True)))
         headers: dict[str, str] = {}
         if documents:

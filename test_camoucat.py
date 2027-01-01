@@ -16,9 +16,9 @@ from unittest import mock
 
 import StealthPlex.__main__ as cli_main
 import StealthPlex.install as install_mod
+from StealthPlex.cookies import browser_cookies
 from StealthPlex.engines.camoucat import CamoucatEngine, CamoucatProxy
 from StealthPlex.engines.camoucat.engine import (
-    _job_cookies,
     camoucat_marker_path,
     is_valid_camoucat_version,
     managed_camoucat_python,
@@ -358,7 +358,7 @@ def test_worker_timeout_kills_process_tree() -> None:
         engine = CamoucatEngine(
             worker_script=worker,
             python_executable=sys.executable,
-            start_time=0.1,
+            stop_time=0.4,
         )
         proxy = "http://alice:S3cr3t%21Pass@proxy.test:8080"
         env = {
@@ -584,7 +584,7 @@ def test_worker_never_returns_half_a_page() -> None:
 def test_job_cookies_keep_their_scope() -> None:
     """Wide cookies keep the leading dot, host cookies stay on their host."""
     wide = Cookie("a", "1", "example.test", "/", True, None, False)
-    jobs = _job_cookies("https://www.example.test/", {"b": "2"}, (wide,))
+    jobs = browser_cookies("https://www.example.test/", {"b": "2"}, (wide,))
     assert [c["domain"] for c in jobs] == [".example.test", "www.example.test"]
 
 

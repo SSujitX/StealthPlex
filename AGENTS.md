@@ -92,15 +92,15 @@ StealthPlex/                         # repo root
     detect.py / blocks.py       # which kind of block a response is
     session.py / cookies.py     # cookies per site, earned passes
     identity.py                 # Cookie, Identity (browser that earned a pass)
-    browsers.py                 # Chrome lookup, Xvfb, browser thread
-    processes.py                # worker processes: time limit, kill the whole tree
+    browsers.py                 # Chrome lookup, Xvfb
+    processes.py                # worker processes: time limit, no process or file left behind
     install.py / __main__.py    # python -m StealthPlex install|status
     engines/
       curl_cffi/                  # proxy.py, proxy.pyi, engine.py, _docs.py
       wreq/
       cloudscraper/
       scrapling/                # worker.py runs in its own process
-      seleniumbase/
+      seleniumbase/             # worker.py runs in its own process
       camoucat/                 # worker.py runs in camoucat's own environment
   test_curl_cffi.py
   test_wreq.py
@@ -119,6 +119,7 @@ StealthPlex/                         # repo root
 - A pass works only with the same identity (user agent, client hints) and the same proxy
 - Never send a POST or PATCH again when it may have reached the site
 - `browser_timeout` is shared by all browsers of one request; every browser has a hard limit
+- Browsers run only through `run_worker`: own process, own temporary folder
 - Proxy user and password never appear in logs, errors or process arguments
 - Upstream kwargs via handle only
 
