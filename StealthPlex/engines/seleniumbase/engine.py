@@ -20,7 +20,8 @@ _BRANDS_JS = "JSON.stringify(navigator.userAgentData || null)"
 _STATUS_JS = (
     "(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0"
 )
-_READY_STATES = ("interactive", "complete")
+# Which document is open: its start time, or 0 while it still loads.
+_DOCUMENT_JS = "document.readyState === 'loading' ? 0 : performance.timeOrigin"
 _BAD_CRED_CHARS = frozenset(':@\"\\\r\n')
 
 
@@ -91,9 +92,11 @@ def _wait_for_page(sb: Any, seconds: float, *, solve: bool) -> str:
     source = ""
     while True:
         with suppress(Exception):
-            loaded = sb.evaluate("document.readyState") in _READY_STATES
+            opened = sb.evaluate(_DOCUMENT_JS)
             source = sb.get_page_source() or source
-            if loaded and source and _CHALLENGE not in source:
+            # A passed check loads the next page, maybe just while its source is read.
+            whole = isinstance(opened, (int, float)) and opened > 0
+            if whole and _CHALLENGE not in source and sb.evaluate(_DOCUMENT_JS) == opened:
                 return source
         if time.monotonic() >= deadline:
             return source

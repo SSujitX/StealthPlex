@@ -627,33 +627,31 @@ def test_read_display_number_timeout_linux() -> None:
 
 
 def test_seleniumbase_wait_for_page_ready_state() -> None:
-    """_wait_for_page rejects None/loading and accepts only interactive or complete."""
+    """Only a loaded document that stays open while its source is read counts."""
     class _FakeSB:
-        def __init__(self, states: list[Any]) -> None:
-            self._states = list(states)
-            self.calls = 0
+        def __init__(self, documents: list[Any], sources: list[str]) -> None:
+            self.documents, self.sources = documents, sources
 
         def evaluate(self, _script: str) -> Any:
-            self.calls += 1
-            return self._states.pop(0) if self._states else "complete"
+            return self.documents.pop(0)
 
         def get_page_source(self) -> str:
-            return "<html>ok</html>"
+            return self.sources.pop(0)
 
         def solve_captcha(self) -> None:
             pass
 
     with mock.patch("StealthPlex.engines.seleniumbase.engine.time.sleep"):
-        sb_interactive = _FakeSB([None, "loading", "uninitialized", "interactive"])
-        assert _wait_for_page(sb_interactive, 5.0, solve=False) == "<html>ok</html>"
-        assert sb_interactive.calls == 4
+        loading = _FakeSB([None, 0, RuntimeError("no page"), 100.5, 100.5], ["a", "b", "c", "ok"])
+        assert _wait_for_page(loading, 5.0, solve=False) == "ok"
 
-        sb_complete = _FakeSB([None, "complete"])
-        assert _wait_for_page(sb_complete, 5.0, solve=False) == "<html>ok</html>"
-        assert sb_complete.calls == 2
+        # The check is passed between the first question and the source.
+        replaced = _FakeSB([100.5, 200.5, 200.5, 200.5], ["half a page", "whole page"])
+        assert _wait_for_page(replaced, 5.0, solve=False) == "whole page"
 
-        sb_stuck_none = _FakeSB([None, None, None, None])
+        sb_stuck_none = _FakeSB([], [])
         sb_stuck_none.evaluate = lambda _s: None  # type: ignore[method-assign]
+        sb_stuck_none.get_page_source = lambda: "x"  # type: ignore[method-assign]
         start = time.monotonic()
         _wait_for_page(sb_stuck_none, 0.15, solve=False)
         assert time.monotonic() - start >= 0.12
@@ -871,26 +869,11 @@ def test_solve_flags_all_three_engines() -> None:
 
 
 def main() -> None:
-    """Run all offline browser layer tests."""
-    tests = (
-        test_scrapling_worker_success_display_and_identity,
-        test_scrapling_worker_timeout_kills_process_tree,
-        test_scrapling_worker_missing_browser_and_secret_redaction,
-        test_scrapling_worker_helpers_and_newline,
-        test_cookie_filtering_all_three_engines,
-        test_seleniumbase_proxy_formats_and_errors,
-        test_virtual_display_pipes_marker_restore_and_kill,
-        test_read_display_number_timeout_linux,
-        test_seleniumbase_wait_for_page_ready_state,
-        test_camoucat_worker_leading_newline,
-        test_crashed_worker_leaves_no_child_linux,
-        test_kill_process_tree_linux,
-        test_install_status_agrees_with_scrapling_installed,
-        test_solve_flags_all_three_engines,
-    )
-    for test in tests:
-        test()
-        print(f"ok {test.__name__}")
+    """Run every check in this file."""
+    for name, check in list(globals().items()):
+        if name.startswith("test_") and callable(check):
+            check()
+            print(f"ok {name}")
     print("Browser checks passed.")
 
 

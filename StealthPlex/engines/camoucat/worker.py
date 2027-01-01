@@ -12,6 +12,8 @@ from urllib.parse import unquote, urlsplit
 
 RESULT_PREFIX = "STEALTHPLEX_RESULT "
 _CHALLENGE = "_cf_chl_opt"
+# Which document is open: its start time, or 0 while it still loads.
+_DOCUMENT_JS = "document.readyState === 'loading' ? 0 : performance.timeOrigin"
 _CHECKBOX_HOST = "challenges.cloudflare.com"
 
 
@@ -49,8 +51,10 @@ def _wait_for_page(page: Any, deadline: float, solve: bool) -> str:
     while True:
         with suppress(Exception):
             page.wait_for_load_state("domcontentloaded", timeout=2000)
+            opened = page.evaluate(_DOCUMENT_JS)
             source = page.content()
-            if _CHALLENGE not in source:
+            # A passed check loads the next page, maybe just while its source is read.
+            if opened and _CHALLENGE not in source and page.evaluate(_DOCUMENT_JS) == opened:
                 return source
         if time.monotonic() >= deadline:
             return source

@@ -533,6 +533,10 @@ class _FakePage:
         """Return the challenge page, or the real one after the click."""
         return "real page" if self.passes and self.clicks else "window._cf_chl_opt = {}"
 
+    def evaluate(self, _script: str) -> float:
+        """Return when the open document started."""
+        return 100.5
+
     def wait_for_load_state(self, *_args: Any, **_kwargs: Any) -> None:
         """Do nothing; the page is always loaded."""
 
@@ -566,6 +570,17 @@ def test_worker_waits_for_the_challenge() -> None:
     assert not stuck.clicks
 
 
+def test_worker_never_returns_half_a_page() -> None:
+    """A page that was replaced while its source was read is read again."""
+    from StealthPlex.engines.camoucat import worker
+
+    page = _FakePage(passes=True)
+    documents, sources = [100.5, 200.5, 0, 0, 200.5, 200.5], ["half", "loading", "whole page"]
+    page.evaluate = lambda _script: documents.pop(0)
+    page.content = lambda: sources.pop(0)
+    assert worker._wait_for_page(page, time.monotonic() + 10, True) == "whole page"
+
+
 def test_job_cookies_keep_their_scope() -> None:
     """Wide cookies keep the leading dot, host cookies stay on their host."""
     wide = Cookie("a", "1", "example.test", "/", True, None, False)
@@ -574,20 +589,11 @@ def test_job_cookies_keep_their_scope() -> None:
 
 
 def main() -> None:
-    """Run all offline Camoucat engine and installer tests."""
-    test_version_rule_and_marker()
-    test_disk_space_check_and_install_guard()
-    test_method_restriction()
-    test_worker_helpers_standalone()
-    test_worker_waits_for_the_challenge()
-    test_job_cookies_keep_their_scope()
-    test_worker_success()
-    test_worker_persistent_challenge()
-    test_worker_crash_broken_output_and_secret_redaction()
-    test_worker_timeout_kills_process_tree()
-    test_cli_status_and_invalid_target()
-    test_install_camoucat_uv_venv_and_marker()
-    test_install_scrapling_sets_skip_gc()
+    """Run every check in this file."""
+    for name, check in list(globals().items()):
+        if name.startswith("test_") and callable(check):
+            check()
+            print(f"ok {name}")
     print("Camoucat checks passed.")
 
 
