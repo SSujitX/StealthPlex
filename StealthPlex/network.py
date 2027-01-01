@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from typing import Literal
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote
 
 Failure = Literal["unreachable", "connect", "not_sent", "other"]
 
@@ -26,17 +27,28 @@ def classify_error(exc: BaseException) -> Failure:
     return "connect"
 
 
+def followed_redirect(exc: BaseException) -> bool:
+    """True when the site had answered with a redirect before the error came."""
+    source = getattr(exc, "response", None) or exc
+    return bool(getattr(source, "redirect_count", 0))
+
+
 def redact(text: str, proxy: str | None) -> str:
     """Remove the proxy user name and password from an error text."""
     if not proxy:
         return text
-    parts = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
-    user, password = parts.username or "", parts.password or ""
-    if user:
-        text = text.replace(f"{user}:{password}@", "***:***@").replace(f"//{user}:", "//***:")
-    # A user name of one to three letters would also hit normal words.
-    for secret in (password, user if len(user) > 3 else ""):
+    # urlsplit would end the address at a "#" or "?" inside the password.
+    login, found, _ = proxy.rpartition("://")[2].rpartition("@")
+    if not found:
+        return text
+    user, _, password = login.partition(":")
+    for secret in (password, user):
         plain = unquote(secret)
-        for form in sorted({secret, plain, quote(plain, safe="")} - {""}, key=len, reverse=True):
-            text = text.replace(form, "***")
+        forms = {secret, plain, quote(plain, safe=""), quote(plain)} - {""}
+        for form in sorted(forms, key=len, reverse=True):
+            pattern = re.escape(form)
+            if secret is user and len(plain) <= 3:
+                # So short a name would also hit normal words.
+                pattern = rf"(?<![a-z0-9]){pattern}(?=[:@])"
+            text = re.sub(pattern, "***", text, flags=re.IGNORECASE)
     return text

@@ -3,20 +3,21 @@ from __future__ import annotations
 import logging
 import time
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from StealthPlex.browsers import BROWSER_LOCK
-from StealthPlex.cookies import cookie_matches, domain_matches, host_of, request_cookies
+from StealthPlex.cookies import domain_matches, host_of, request_cookies
 from StealthPlex.detect import detect_block
 from StealthPlex.engines.base import Engine
 from StealthPlex.engines.registry import create_engine, installed_engine_ids
 from StealthPlex.exceptions import EngineUnavailable, EscalationExhausted, FetchError
 from StealthPlex.fallback import resolve_fallback_chain
-from StealthPlex.identity import Cookie
-from StealthPlex.network import classify_error, redact
+from StealthPlex.identity import Cookie, Identity
+from StealthPlex.network import classify_error, followed_redirect, redact
 from StealthPlex.response import Response
-from StealthPlex.session import Session
+from StealthPlex.session import EXIT_COOKIES, Pass, Session
 from StealthPlex.types import EngineId
 
 log = logging.getLogger("StealthPlex")
@@ -46,6 +47,7 @@ class _Trail:
     errors: dict[str, str] = field(default_factory=dict)
     unreachable: bool = False
     browser_seconds: float = 0.0
+    used_pass: Pass | None = None
 
 
 class FallbackClient:
@@ -266,8 +268,12 @@ class FallbackClient:
             if browser and trail.unreachable:
                 continue
             if browser:
+                least = min(_LEAST_BROWSER_SECONDS, self._browser_timeout)
+                if trail.browser_seconds < least:
+                    trail.errors[engine_id] = "no time left from browser_timeout"
+                    continue
                 share = trail.browser_seconds / (1 + sum(self._is_browser(e) for e in steps))
-                response = self._browse(engine_id, job, fast, trail, share)
+                response = self._browse(engine_id, job, fast, trail, max(share, least))
             else:
                 response = self._send(engine_id, job, trail)
             if response is None:
@@ -293,6 +299,12 @@ class FallbackClient:
         """False for a form the site itself may have refused after working on it."""
         named = response.block is not None and response.block.vendor != "unknown"
         return named or job.method in _SAFE_TO_REPEAT
+
+    def _is_final(self, job: _Job, response: Response) -> bool:
+        """True when a browser cannot improve this answer, or the form must not go out again."""
+        if response.block is None or response.block.next_step in ("new_ip", "wait"):
+            return True
+        return response.block.next_step == "next_engine" and not self._may_resend(job, response)
 
     def _job(self, method: str, url: str, kwargs: dict[str, Any]) -> _Job:
         """Sort the caller's arguments into one request."""
@@ -329,18 +341,22 @@ class FallbackClient:
         """True if the engine starts a real browser."""
         return getattr(self._engine(engine_id), "kind", "http") == "browser"
 
-    def _saved_cookies(self, job: _Job) -> tuple[Cookie, ...]:
+    def _saved_cookies(self, job: _Job, identity: Identity | None) -> tuple[Cookie, ...]:
         """Return the saved cookies, without those the caller replaces for this request."""
-        own = job.cookies or {}
-        saved = self._session.all_cookies(job.proxy)
-        return tuple(c for c in saved if c.name not in own or not cookie_matches(c, job.url))
+        own, host = job.cookies or {}, host_of(job.url)
+        return tuple(
+            c
+            for c in self._session.all_cookies(job.proxy, identity)
+            if c.name not in own or not domain_matches(host, c.domain, host_only=c.host_only)
+        )
 
     def _send(self, engine_id: EngineId, job: _Job, trail: _Trail) -> Response | None:
         """Send the request over fast HTTP; None when no response came back."""
         trail.attempts.append(engine_id)
         for last_try in (False, True):
-            earned = self._session.pass_for(job.url, job.proxy)
-            extra: dict[str, Any] = {"identity": earned.identity} if earned else {}
+            trail.used_pass = earned = self._session.pass_for(job.url, job.proxy)
+            identity = earned.identity if earned else None
+            extra: dict[str, Any] = {"identity": identity} if identity else {}
             if job.proxy:
                 extra["proxy"] = job.proxy
             try:
@@ -348,12 +364,14 @@ class FallbackClient:
                     job.method,
                     job.url,
                     cookies=job.cookies,
-                    cookie_list=self._saved_cookies(job),
+                    cookie_list=self._saved_cookies(job, identity),
                     **extra,
                     **job.options,
                 )
             except Exception as exc:
                 failure = classify_error(exc)
+                if job.method not in _SAFE_TO_REPEAT and followed_redirect(exc):
+                    failure = "other"
                 trail.errors[engine_id] = redact(f"{type(exc).__name__}: {exc}", job.proxy)
                 trail.unreachable = failure == "unreachable"
                 if failure in ("unreachable", "connect") and not last_try:
@@ -367,23 +385,27 @@ class FallbackClient:
                 return None
             trail.errors.pop(engine_id, None)
             trail.unreachable = False
-            response = self._finish(raw, job, trail)
+            self._session.store(self._received(raw), job.proxy, identity)
+            response = self._finish(raw, trail)
             if earned and response.block and response.block.next_step == "browser":
                 self._session.drop_pass(earned, job.url, response.url)
             return response
         return None
 
-    def _finish(self, raw: Response, job: _Job, trail: _Trail) -> Response:
-        """Save cookies and note whether the response is a block page."""
-        received = raw.cookie_list or request_cookies(raw.url, raw.cookies)
-        self._session.store(received, job.proxy)
+    @staticmethod
+    def _received(raw: Response) -> Iterable[Cookie]:
+        """Return the cookies a response brought, each with its scope."""
+        return raw.cookie_list or request_cookies(raw.url, raw.cookies)
+
+    @staticmethod
+    def _finish(raw: Response, trail: _Trail) -> Response:
+        """Note the way the request took and whether the response is a block page."""
         return replace(raw, block=detect_block(raw), attempts=tuple(trail.attempts))
 
     def _browse(
         self, engine_id: EngineId, job: _Job, fast: list[EngineId], trail: _Trail, seconds: float
     ) -> Response | None:
         """Pass the check in a browser, then repeat the request over fast HTTP with that pass."""
-        asked = time.monotonic()
         readable = job.method in ("GET", "HEAD")
         usable = next((e for e in fast if e not in trail.errors), None)
         if not usable and not readable:
@@ -392,13 +414,13 @@ class FallbackClient:
         page: Response | None = None
         with BROWSER_LOCK:
             earned = self._session.pass_for(job.url, job.proxy)
-            shared = bool(usable and earned and earned.earned > asked)
+            shared = bool(usable and earned and earned != trail.used_pass)
             if not shared:
                 page = self._open_page(engine_id, job, trail, seconds)
         if shared:
-            # Another thread passed the check while this one waited for its turn.
+            # Another thread passed the check since this request went out.
             response = self._send(usable, job, trail)
-            if response and not response.blocked:
+            if response and self._is_final(job, response):
                 return response
             with BROWSER_LOCK:
                 page = self._open_page(engine_id, job, trail, seconds)
@@ -419,11 +441,14 @@ class FallbackClient:
     ) -> Response | None:
         """Open the URL in one browser and keep its pass; None when the browser failed."""
         trail.attempts.append(engine_id)
-        host = host_of(job.url)
+        host, earned = host_of(job.url), self._session.pass_for(job.url, job.proxy)
+        # A pass helps only the browser that earned it.
+        identity = earned.identity if earned and earned.engine == engine_id else None
         known = tuple(
             c
-            for c in self._saved_cookies(job)
+            for c in self._saved_cookies(job, identity)
             if domain_matches(host, c.domain, host_only=c.host_only)
+            and (identity or c.name.lower() not in EXIT_COOKIES)
         )
         started = time.monotonic()
         try:
@@ -441,10 +466,12 @@ class FallbackClient:
             log.debug("%s failed: %s", engine_id, trail.errors[engine_id])
             return None
         finally:
-            trail.browser_seconds = max(
-                trail.browser_seconds - (time.monotonic() - started), _LEAST_BROWSER_SECONDS
-            )
-        page = self._finish(raw, job, trail)
+            trail.browser_seconds -= time.monotonic() - started
+        page, received = self._finish(raw, trail), self._received(raw)
         if page.identity and not page.blocked:
-            self._session.remember_pass(job.url, page.identity, job.proxy, page.url)
+            self._session.remember_pass(
+                job.url, page.identity, job.proxy, page.url, received, engine_id
+            )
+        else:
+            self._session.store(received, job.proxy, page.identity)
         return page

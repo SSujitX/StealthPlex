@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections.abc import Iterable
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -40,13 +41,9 @@ def _normalize_headers(headers: Any) -> dict[str, str]:
     return {name: ", ".join(_text(v) for v in headers.get_all(name)) for name in names}
 
 
-def _received_cookies(upstream: WreqResponse, url: str) -> tuple[Cookie, ...]:
-    """Collect cookies of the whole redirect chain, each with its own scope."""
-    steps = [(str(step.previous), step.headers) for step in upstream.history]
-    found: list[Cookie] = []
-    for source, headers in (*steps, (url, upstream.headers)):
-        found += parse_set_cookies([_text(v) for v in headers.get_all("set-cookie")], source)
-    return tuple(found)
+def _set_cookies(headers: Any, url: str) -> list[Cookie]:
+    """Return the cookies one response of the chain has set."""
+    return parse_set_cookies([_text(v) for v in headers.get_all("set-cookie")], url)
 
 
 def response_from_wreq(
@@ -54,10 +51,11 @@ def response_from_wreq(
     *,
     engine: EngineId = "wreq",
     attempts: tuple[str, ...] = (),
+    on_the_way: Iterable[Cookie] = (),
 ) -> Response:
-    """Build StealthPlex Response from wreq blocking Response."""
+    """Build StealthPlex Response from wreq blocking Response and the cookies of redirects."""
     content = upstream.bytes()
-    received = _received_cookies(upstream, str(upstream.url))
+    received = (*on_the_way, *_set_cookies(upstream.headers, str(upstream.url)))
     status = upstream.status
     status = status.as_int() if hasattr(status, "as_int") else int(status)
     return Response(
@@ -152,7 +150,17 @@ class WreqEngine:
         skip = BROWSER_OPTIONS | {"stream", "allow_redirects"}
         req_kwargs: dict[str, Any] = {k: v for k, v in kwargs.items() if k not in skip}
         follow = kwargs.get("allow_redirects") is not False
-        req_kwargs.setdefault("redirect", Redirects.limited(30) if follow else Redirects.none())
+        hops: list[str] = []
+        on_the_way: list[Cookie] = []
+
+        def next_hop(attempt: Any) -> Any:
+            """Follow up to 30 redirects, note them and keep their cookies."""
+            hops.append(attempt.next)
+            on_the_way.extend(_set_cookies(attempt.headers, str(attempt.previous[-1])))
+            return attempt.follow() if len(hops) <= 30 else attempt.error("too many redirects")
+
+        rule = Redirects.custom(next_hop) if follow else Redirects.none()
+        req_kwargs.setdefault("redirect", rule)
         headers = merge_identity(headers, identity)
         if identity is not None:
             req_kwargs.setdefault("emulation", _latest_wreq_emulation(identity.family))
@@ -182,5 +190,9 @@ class WreqEngine:
             jar.add(WreqCookie(str(name), str(value), path="/"), url)
         req_kwargs["cookie_provider"] = jar
 
-        upstream = self.client.request(wreq_method, url, **req_kwargs)
-        return response_from_wreq(upstream, attempts=(self.id,))
+        try:
+            upstream = self.client.request(wreq_method, url, **req_kwargs)
+        except Exception as exc:
+            exc.redirect_count = len(hops)
+            raise
+        return response_from_wreq(upstream, attempts=(self.id,), on_the_way=on_the_way)

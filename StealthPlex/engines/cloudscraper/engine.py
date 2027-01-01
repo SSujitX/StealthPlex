@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING, Any
 
-from StealthPlex.cookies import cookie_jar, cookies_from_browser
+from StealthPlex.cookies import cookie_jar, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
     HTTP_TIMEOUT,
@@ -31,6 +32,14 @@ def _normalize_headers(headers: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in headers.items()}
 
 
+def _received_cookies(upstream: RequestsResponse) -> tuple[Cookie, ...]:
+    """Collect cookies of the whole redirect chain, each with its own scope."""
+    found: list[Cookie] = []
+    for step in (*upstream.history, upstream):
+        found += parse_set_cookies(step.raw.headers.getlist("Set-Cookie"), str(step.url))
+    return tuple(found)
+
+
 def response_from_cloudscraper(
     upstream: RequestsResponse,
     *,
@@ -40,8 +49,7 @@ def response_from_cloudscraper(
     """Build StealthPlex Response from requests/cloudscraper Response."""
     content: bytes = upstream.content or b""
     encoding = upstream.encoding or "utf-8"
-    steps = (*upstream.history, upstream)
-    received = tuple(c for step in steps for c in cookies_from_browser(step.cookies))
+    received = _received_cookies(upstream)
     return Response(
         status_code=int(upstream.status_code),
         headers=_normalize_headers(upstream.headers),
@@ -60,7 +68,8 @@ class CloudscraperEngine:
     """cloudscraper engine adapter; create_scraper() session for fallback chain."""
 
     def __init__(self) -> None:
-        self._scraper: CloudScraper | None = None
+        # Every thread gets its own scraper: requests would mix the cookies of two threads.
+        self._local = threading.local()
 
     @property
     def id(self) -> EngineId:
@@ -68,9 +77,10 @@ class CloudscraperEngine:
 
     @property
     def scraper(self) -> CloudScraper:
-        if self._scraper is None:
-            self._scraper = _cloudscraper_cls().create_scraper()
-        return self._scraper
+        """Return the scraper of this thread."""
+        if not hasattr(self._local, "scraper"):
+            self._local.scraper = _cloudscraper_cls().create_scraper()
+        return self._local.scraper
 
     @property
     def kind(self) -> EngineKind:

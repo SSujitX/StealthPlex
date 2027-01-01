@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -24,6 +25,8 @@ from StealthPlex.session import Session
 
 CHALLENGE = "<title>Just a moment...</title><script>window._cf_chl_opt={cType:'managed'}</script>"
 CHROME = Identity("Mozilla/5.0 Chrome/159.0.0.0", {"sec-ch-ua": '"Chromium";v="159"'})
+FIREFOX = Identity("Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0")
+CLEARANCE = Cookie("cf_clearance", "PASS", "example.com", secure=True)
 SITE = "https://shop.example.com/page"
 
 
@@ -317,7 +320,9 @@ def test_pass_belongs_to_its_proxy() -> None:
         fetch._session.store([Cookie("sid", "1", "example.com")])
         for proxy in (one, two, one, two):
             assert fetch.get(SITE, proxy=proxy).text == "real GET"
-        assert {c.name for c in fetch._session.all_cookies(one)} == {"sid", "cf_clearance"}
+        names = {c.name for c in fetch._session.all_cookies(one, CHROME)}
+        assert names == {"sid", "cf_clearance"}, names
+        assert {c.name for c in fetch._session.all_cookies(one)} == {"sid"}
     assert len(browser.calls) == 2, len(browser.calls)
 
 
@@ -338,7 +343,27 @@ def test_browsers_share_their_time() -> None:
         mock.patch.object(fallback_client.time, "monotonic", lambda: now[0]),
     ):
         assert Fetch(browser_timeout=90.0).get(SITE).blocked
-    assert [round(seconds) for seconds in given] == [30, 30, 30], given
+        assert [round(seconds) for seconds in given] == [30, 30, 30], given
+        given.clear()
+        assert Fetch(browser_timeout=5.0).get(SITE).blocked
+        assert given == [5.0], given
+
+
+def test_no_browser_after_the_time_is_up() -> None:
+    """A browser that took longer than its share leaves less for the others, or nothing."""
+    now = [1000.0]
+
+    def slow(method: str, url: str, options: dict[str, Any]) -> Response:
+        now[0] += 85.0
+        raise RuntimeError("stuck")
+
+    first, second = FakeBrowser("seleniumbase", slow), FakeBrowser("scrapling", passes)
+    with (
+        Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), seleniumbase=first, scrapling=second),
+        mock.patch.object(fallback_client.time, "monotonic", lambda: now[0]),
+    ):
+        assert Fetch(browser_timeout=90.0).get(SITE).blocked
+    assert len(first.calls) == 1 and not second.calls
 
 
 def test_pass_found_while_waiting() -> None:
@@ -359,24 +384,102 @@ def test_pass_found_while_waiting() -> None:
             while not fast.calls:
                 time.sleep(0.01)
             time.sleep(0.1)
-            fetch._session.store([Cookie("cf_clearance", "PASS", "example.com", secure=True)])
-            fetch._session.remember_pass(SITE, CHROME, None)
+            fetch._session.remember_pass(SITE, CHROME, None, cookies=[CLEARANCE])
         thread.join()
     assert results[0].text == "real GET" and not browser.calls and held == [False], held
+
+
+def test_pass_found_by_a_late_answer() -> None:
+    """A pass earned while the first answer was still on its way is used, not earned again."""
+    browser = FakeBrowser("seleniumbase", passes)
+
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        answer = needs_pass(method, url, options)
+        if answer.status_code == 403:
+            fetch._session.remember_pass(SITE, CHROME, None, cookies=[CLEARANCE])
+        return answer
+
+    with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=browser):
+        fetch = Fetch()
+        assert fetch.get(SITE).text == "real GET" and not browser.calls
+
+
+def test_form_goes_out_once_with_a_shared_pass() -> None:
+    """A form the site itself refused with another thread's pass is not sent again."""
+    reached: list[str] = []
+    browser = FakeBrowser("seleniumbase", passes)
+
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        if options.get("identity"):
+            reached.append(method)
+            return make_response("curl_cffi", status, "<h1>Refused by the shop</h1>", url)
+        fetch._session.remember_pass(SITE, CHROME, None, cookies=[CLEARANCE])
+        return needs_pass(method, url, options)
+
+    with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=browser):
+        for status in (403, 429):
+            fetch = Fetch()
+            answer = fetch.post(SITE, json={"amount": 100})
+            assert answer.status_code == status and not browser.calls, answer
+    assert reached == ["POST", "POST"], reached
 
 
 def test_pass_after_a_redirect() -> None:
     """A pass earned behind a redirect to https counts there, and is dropped completely."""
     plain, landed = "http://shop.example.com/", "https://shop.example.com/"
     session = Session()
-    session.store([Cookie("cf_clearance", "PASS", "example.com", secure=True)])
-    session.remember_pass(plain, CHROME, None, landed)
+    session.remember_pass(plain, CHROME, None, landed, [CLEARANCE])
     earned = session.pass_for("https://www.example.com/", None)
     assert earned and session.pass_for(plain, None) == earned
     session.drop_pass(earned, plain)
-    assert not session.pass_for(landed, None) and not session.all_cookies()
+    assert not session.pass_for(landed, None) and not session.all_cookies(None, CHROME)
     session.remember_pass("https://a.test/", CHROME, None, "https://b.test/")
     assert session.pass_for("https://a.test/", None) and session.pass_for("https://b.test/", None)
+
+
+def test_dropping_a_pass_keeps_others() -> None:
+    """A refused pass takes its own cookies along, never those of a newer or other pass."""
+    def clearance(value: str, domain: str, host_only: bool = False) -> Cookie:
+        return Cookie("cf_clearance", value, domain, secure=True, host_only=host_only)
+
+    def names(url: str) -> list[str]:
+        sent = session.all_cookies(None, CHROME)
+        return sorted(c.value for c in sent if cookie_matches(c, url))
+
+    one, two = "https://a.test/", "https://b.test/"
+    session = Session()
+    session.remember_pass(one, CHROME, None, two, [clearance("OLD", "b.test")])
+    stale = session.pass_for(one, None)
+    time.sleep(0.02)
+    session.remember_pass(two, CHROME, None, cookies=[clearance("NEW", "b.test")])
+    session.drop_pass(stale, one, two)
+    assert session.pass_for(two, None) and names(two) == ["NEW"], "a newer pass stays whole"
+    assert not session.pass_for(one, None)
+
+    root, shop, other = (f"https://{name}example.com/" for name in ("", "shop.", "other."))
+    session = Session()
+    session.remember_pass(root, CHROME, None, cookies=[clearance("ROOT", "example.com", True)])
+    session.remember_pass(
+        shop, CHROME, None, cookies=[clearance("SHOP", "shop.example.com", True)]
+    )
+    session.drop_pass(session.pass_for(shop, None), shop)
+    assert session.pass_for(root, None) and names(root) == ["ROOT"] and names(shop) == []
+
+    session = Session()
+    session.remember_pass(other, CHROME, None, cookies=[clearance("WIDE", "example.com")])
+    session.remember_pass(
+        shop, FIREFOX, None, cookies=[clearance("SHOP", "shop.example.com", True)]
+    )
+    assert session.pass_for(other, None).identity == CHROME and names(other) == ["WIDE"]
+    assert session.pass_for(shop, None).identity == FIREFOX
+
+    both = [Cookie("datadome", "D", "shop.example.com", "/", host_only=True), CLEARANCE]
+    session = Session()
+    both.append(Cookie("__cf_bm", "B", "example.com"))
+    session.remember_pass(shop, CHROME, None, cookies=both)
+    assert session.pass_for(other, None), "every pass cookie counts where it is valid"
+    session.drop_pass(session.pass_for(shop, None), shop)
+    assert not session.all_cookies(None, CHROME) and not session.all_cookies()
 
 
 def test_saved_cookies() -> None:
@@ -395,6 +498,44 @@ def test_saved_cookies() -> None:
     assert sent == [("sid", "ELSEWHERE")], sent
 
 
+def test_own_cookie_wins_everywhere() -> None:
+    """Saved cookies of other paths, or for https only, do not come back after a redirect."""
+    fast, browser = FakeHttp("curl_cffi", needs_pass), FakeBrowser("seleniumbase", passes)
+    with Engines(curl_cffi=fast, seleniumbase=browser):
+        fetch = Fetch()
+        fetch._session.store([
+            Cookie("sid", "PATH", "shop.example.com", "/account", host_only=True),
+            Cookie("sid", "SECURE", "example.com", secure=True),
+        ])
+        fetch.get("http://shop.example.com/", cookies={"sid": "MINE"})
+    for engine in (fast, browser):
+        sent = [c for c in engine.calls[0][2]["cookie_list"] if c.name == "sid"]
+        assert not sent and engine.calls[0][2]["cookies"] == {"sid": "MINE"}, sent
+
+
+def test_pass_goes_only_to_its_browser() -> None:
+    """A second browser never gets the clearance cookie the first one earned."""
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        return needs_pass(method, url, {"cookie_list": ()})
+
+    broken = {"now": False}
+
+    def first(method: str, url: str, options: dict[str, Any]) -> Response:
+        if broken["now"]:
+            raise RuntimeError("crashed")
+        return passes(method, url, options)
+
+    one, two = FakeBrowser("seleniumbase", first), FakeBrowser("scrapling", passes)
+    with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=one, scrapling=two):
+        fetch = Fetch()
+        fetch._session.remember_pass(SITE, CHROME, None, None, [CLEARANCE], "seleniumbase")
+        fetch._session.mark_browser_only(SITE, None)
+        broken["now"] = True
+        assert fetch.get(SITE).text == "<html>browser page</html>"
+    assert [c.name for c in one.calls[0][2]["cookie_list"]] == ["cf_clearance"]
+    assert not two.calls[0][2]["cookie_list"], two.calls[0][2]["cookie_list"]
+
+
 def test_proxy_password_stays_secret() -> None:
     """Error texts never carry the proxy password."""
     def leak(method: str, url: str, options: dict[str, Any]) -> Response:
@@ -406,7 +547,17 @@ def test_proxy_password_stays_secret() -> None:
         except EscalationExhausted as exc:
             assert "p%40ss" not in str(exc) and "someone" not in str(exc), str(exc)
     assert redact("bad p@ss here", "http://u:p%40ss@h:1") == "bad *** here"
-    assert redact("x http://bot:my%20pw@h:1", "http://bot:my pw@h:1") == "x http://***:***@h:1"
+    for proxy, text, clean in (
+        ("http://bot:my pw@h:1", "x http://bot:my%20pw@h:1", "x http://***:***@h:1"),
+        ("http://bob@h:1", "failed http://bob@h:1", "failed http://***@h:1"),
+        ("http://bob:my pw@h:1", "auth bob:my%20pw@h:1", "auth ***:***@h:1"),
+        ("http://alice:pa#ss@h:1", "failed http://alice:pa#ss@h:1", "failed http://***:***@h:1"),
+        ("http://alice:pa?ss@h:1", "failed http://alice:pa?ss@h:1", "failed http://***:***@h:1"),
+        ("http://alice:p%2Fss@h:1", "failed alice:p%2fss@h:1", "failed ***:***@h:1"),
+        ("bob:pw@h:1", "the bobsled, bob:pw@h:1", "the bobsled, ***:***@h:1"),
+        ("http://h:1", "failed http://h:1", "failed http://h:1"),
+    ):
+        assert redact(text, proxy) == clean, (proxy, redact(text, proxy))
 
 
 def test_cookie_scope() -> None:
@@ -428,6 +579,15 @@ class Site(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     seen: list[tuple[str, str, str]] = []
+    forms: list[str] = []
+
+    def do_POST(self) -> None:
+        """Take a form and redirect to a port nobody listens on."""
+        Site.forms.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        self.send_response(302)
+        self.send_header("Location", f"http://127.0.0.1:{free_port()}/done")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_GET(self) -> None:
         """Set cookies, redirect to the other site, or answer with what arrived."""
@@ -455,6 +615,63 @@ class Site(BaseHTTPRequestHandler):
 
     def log_message(self, *_: object) -> None:
         """Stay quiet."""
+
+
+def free_port() -> int:
+    """Return a port nobody listens on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def check_form_and_pass(engine: str, one: str, two: str) -> None:
+    """A form is sent once, and a redirect never carries the pass of another identity."""
+    fetch = Fetch(fallback=[engine])
+    Site.forms.clear()
+    try:
+        fetch.post(f"{one}/order", data="charge=100")
+    except FetchError as exc:
+        assert "may have reached" in str(exc), (engine, str(exc))
+    assert Site.forms == ["charge=100"], (engine, Site.forms)
+    try:
+        fetch.post(f"http://127.0.0.1:{free_port()}/", data="a=1")
+    except EscalationExhausted:
+        pass
+    else:
+        raise AssertionError(f"{engine} reached a closed port")
+    theirs = Cookie("cf_clearance", "THEIRS", "localhost", host_only=True)
+    fetch._session.remember_pass(two, CHROME, None, cookies=[theirs])
+    fetch.get(f"{one}/login")
+    assert Site.seen[-1] == ("localhost", "/x", ""), (engine, Site.seen[-1])
+    fetch.get(f"{two}/x")
+    assert Site.seen[-1][2] == "cf_clearance=THEIRS", (engine, Site.seen[-1])
+
+
+def test_cloudscraper_threads() -> None:
+    """Two threads never see each other's cookies, and a deleted cookie is gone."""
+    if not is_importable("requests"):
+        print("  skipped cloudscraper: requests is not installed")
+        return
+    from requests import Session as Scraper
+
+    from StealthPlex.engines.cloudscraper import engine as module
+
+    Scraper.create_scraper = classmethod(lambda cls: cls())
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    one = f"http://127.0.0.1:{server.server_port}"
+    with server, mock.patch.object(module, "_cloudscraper_cls", lambda: Scraper):
+        engine = module.CloudscraperEngine()
+        scrapers = [engine.scraper]
+        thread = threading.Thread(target=lambda: scrapers.append(engine.scraper))
+        thread.start()
+        thread.join()
+        assert scrapers[0] is not scrapers[1] and engine.scraper is scrapers[0]
+        login = engine.request("GET", f"{one}/login")
+        assert [(c.name, c.domain) for c in login.cookie_list] == [("sid", "127.0.0.1")]
+        gone = engine.request("GET", f"{one}/logout")
+        assert gone.cookie_list[0].expires <= time.time(), gone.cookie_list
+        server.shutdown()
 
 
 def test_real_http_engines() -> None:
@@ -494,6 +711,7 @@ def test_real_http_engines() -> None:
                 raise AssertionError(f"{engine} ignored the timeout")
             answer = fetch.get(f"{one}/401")
             assert answer.status_code == 401 and not answer.blocked, engine
+            check_form_and_pass(engine, one, two)
     finally:
         server.shutdown()
 
