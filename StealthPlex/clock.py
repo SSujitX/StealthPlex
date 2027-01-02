@@ -12,9 +12,14 @@ from zoneinfo import ZoneInfo
 
 log = logging.getLogger("StealthPlex")
 
-# Answers with the country of the address that asks, in plain text.
-_WHERE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
-_WHERE_SECONDS = 5.0
+# Both say where the address that asks is: with its time zone, or only the country.
+_WHERE_URLS = (
+    "https://workers.cloudflare.com/cf.json",
+    "https://www.cloudflare.com/cdn-cgi/trace",
+)
+_ZONE_RE = re.compile(r'"timezone"\s*:\s*"([A-Za-z]+(?:/[A-Za-z_-]+)+)"')
+_COUNTRY_RE = re.compile(r"(?m)^loc=([A-Z]{2})\s*$")
+_WHERE_SECONDS = 4.0
 # The address behind a proxy may change.
 _ASK_AGAIN = 600.0
 _UTC_NAMES = frozenset({"UTC", "Etc/UTC", "UCT", "Universal", "Zulu", "Coordinated Universal Time"})
@@ -50,7 +55,7 @@ _ZONES = dict(
     if entry.strip()
 )
 
-_countries: dict[str | None, tuple[float, str | None]] = {}
+_known: dict[str | None, tuple[float, str | None]] = {}
 
 
 def browser_zone(proxy: str | None = None) -> str | None:
@@ -64,7 +69,7 @@ def browser_zone(proxy: str | None = None) -> str | None:
     is_server = time.tzname[0] in _UTC_NAMES
     if not proxy and not is_server:
         return None
-    zone = _ZONES.get(_country(proxy) or "")
+    zone = _zone_of_address(proxy)
     if is_server:
         return zone or _ZONES["US"]
     return zone if zone and not _is_same_time(zone) else None
@@ -80,25 +85,32 @@ def _is_same_time(zone: str) -> bool:
     return there is not None and there.total_seconds() == time.localtime(now).tm_gmtoff
 
 
-def _country(proxy: str | None) -> str | None:
-    """Return the country of the address that sites see; None when nobody answers."""
-    until, country = _countries.get(proxy, (0.0, None))
+def _zone_of_address(proxy: str | None) -> str | None:
+    """Return the time zone of the address that sites see; None when nobody answers."""
+    until, zone = _known.get(proxy, (0.0, None))
     if until > time.monotonic():
-        return country
-    country = None
-    try:
-        if found := re.search(r"(?m)^loc=([A-Z]{2})\s*$", _ask(proxy)):
-            country = found.group(1)
-    except Exception as exc:
-        # Its text may hold the login of the proxy.
-        log.debug("the country of this address is unknown: %s", type(exc).__name__)
-    _countries[proxy] = (time.monotonic() + _ASK_AGAIN, country)
-    return country
+        return zone
+    zone = None
+    for url in _WHERE_URLS:
+        try:
+            answer = _ask(url, proxy)
+        except Exception as exc:
+            # Its text may hold the login of the proxy.
+            log.debug("the time zone of this address is unknown: %s", type(exc).__name__)
+            continue
+        if found := _ZONE_RE.search(answer):
+            zone = found.group(1)
+        elif found := _COUNTRY_RE.search(answer):
+            zone = _ZONES.get(found.group(1))
+        if zone:
+            break
+    _known[proxy] = (time.monotonic() + _ASK_AGAIN, zone)
+    return zone
 
 
-def _ask(proxy: str | None) -> str:
+def _ask(url: str, proxy: str | None) -> str:
     """Ask Cloudflare where this address is."""
     from curl_cffi import requests
 
     options: dict[str, Any] = {"proxy": proxy} if proxy else {}
-    return requests.get(_WHERE_URL, impersonate="chrome", timeout=_WHERE_SECONDS, **options).text
+    return requests.get(url, impersonate="chrome", timeout=_WHERE_SECONDS, **options).text
