@@ -460,7 +460,10 @@ def test_seleniumbase_starts_the_preferred_browser() -> None:
             (None, "http://proxy.test:80", {"proxy": "proxy.test:80", "browser_args": [quiet]}),
             (None, "https://proxy.test:8443", {"browser_args": [switch, quiet]}),
         ):
-            with mock.patch.object(browsers, "preferred_browser", return_value=found):
+            with (
+                mock.patch.object(browsers, "without_display", return_value=False),
+                mock.patch.object(browsers, "preferred_browser", return_value=found),
+            ):
                 answer = engine.request("GET", "https://www.shop.com/", timeout=5.0, proxy=proxy)
             options = json.loads(answer.text)["options"]
             expected |= {"no_tt": True} | (brave if found else {})

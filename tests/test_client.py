@@ -376,10 +376,11 @@ def test_browsers_share_their_time() -> None:
         Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), **browsers),
         mock.patch.object(router, "time", SimpleNamespace(monotonic=lambda: now[0])),
     ):
-        assert Fetch(browser_timeout=90.0).get(SITE).blocked
+        order = ["curl_cffi", *names]
+        assert Fetch(fallback=order, browser_timeout=90.0).get(SITE).blocked
         assert [round(seconds) for seconds in given] == [30, 30, 30], given
         given.clear()
-        assert Fetch(browser_timeout=5.0).get(SITE).blocked
+        assert Fetch(fallback=order, browser_timeout=5.0).get(SITE).blocked
         assert given == [5.0], given
 
 
@@ -396,7 +397,8 @@ def test_no_browser_after_the_time_is_up() -> None:
         Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), seleniumbase=first, scrapling=second),
         mock.patch.object(router, "time", SimpleNamespace(monotonic=lambda: now[0])),
     ):
-        assert Fetch(browser_timeout=90.0).get(SITE).blocked
+        order = ["curl_cffi", "seleniumbase", "scrapling"]
+        assert Fetch(fallback=order, browser_timeout=90.0).get(SITE).blocked
     assert len(first.calls) == 1 and not second.calls
 
 
@@ -792,7 +794,7 @@ def test_pass_goes_only_to_its_browser() -> None:
 
     one, two = FakeBrowser("seleniumbase", first), FakeBrowser("scrapling", passes)
     with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=one, scrapling=two):
-        fetch = Fetch()
+        fetch = Fetch(fallback=["curl_cffi", "seleniumbase", "scrapling"])
         fetch._session.remember_pass(SITE, CHROME, None, None, [CLEARANCE], "seleniumbase")
         fetch._session.mark_browser_only(SITE, None)
         broken["now"] = True
