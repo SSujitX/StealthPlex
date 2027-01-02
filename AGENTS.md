@@ -33,8 +33,8 @@
 - `DEFAULT_FALLBACK`: curl_cffi→wreq→seleniumbase→scrapling→camoucat (installed only);
   on Linux without a screen seleniumbase comes first if Brave and Xvfb are installed and
   headless is not True, otherwise camoucat
-- On Linux the seleniumbase engine starts Brave if installed: Cloudflare refuses Chrome, Edge
-  and camoucat on Linux servers, and also Brave with `headless=True`
+- The seleniumbase engine starts Brave in a window on Linux, and anywhere if Chrome is missing:
+  Cloudflare refuses Chrome, Edge, camoucat and a headless Brave on Linux servers
 - Brave always gets `--disable-component-update`: without it each start downloads 30 to 90 MB
 - cloudscraper is opt-in only: no PyPI release since 2023
 

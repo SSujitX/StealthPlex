@@ -119,7 +119,7 @@ pip install "StealthPlex[cloudscraper]"
 
 #### Browsers
 
-`Fetch()` uses the Google Chrome on your machine. On Linux it uses [Brave](https://brave.com/linux/) when it is installed, because Cloudflare refuses Chrome on Linux servers. Brave also takes over when Chrome is missing. Scrapling can use its own Chromium instead: `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request. `python -m StealthPlex status` shows what is installed.
+SeleniumBase and Scrapling use the Google Chrome on your machine. On Linux, `Fetch()` lets SeleniumBase open [Brave](https://brave.com/linux/) when it is installed, because Cloudflare refuses Chrome on Linux servers. SeleniumBase also takes Brave when Chrome is missing, Scrapling can use its own Chromium then: `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request. `python -m StealthPlex status` shows what is installed.
 
 #### Install multiple specific engines
 
