@@ -155,15 +155,10 @@ def test_browser_order_on_a_server() -> None:
 
 
 def main() -> None:
-    """Run core checks that do not require engine extras."""
-    test_default_fetch()
-    test_boolean_fallback_error()
-    test_every_installed_engine_can_be_bound()
-    test_missing_extra_error()
-    test_block_heuristic_ignores_normal_pages()
-    test_block_heuristic_keeps_specific_signals()
-    test_no_engine_can_lift_an_ip_ban()
-    test_browser_order_on_a_server()
+    """Run every check in this file; none of them needs an engine extra."""
+    for name, check in list(globals().items()):
+        if name.startswith("test_") and callable(check):
+            check()
     print("Core checks passed.")
 
 

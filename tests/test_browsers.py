@@ -10,8 +10,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from contextlib import nullcontext, suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -26,6 +28,7 @@ from StealthPlex.engines.scrapling import ScraplingEngine, response_from_scrapli
 from StealthPlex.engines.scrapling import engine as scrapling_engine
 from StealthPlex.engines.scrapling import worker as scrapling_worker
 from StealthPlex.engines.seleniumbase import SeleniumBaseEngine
+from StealthPlex.engines.seleniumbase import engine as seleniumbase_engine
 from StealthPlex.engines.seleniumbase import worker as seleniumbase_worker
 from StealthPlex.engines.seleniumbase.engine import _proxy_options
 from StealthPlex.exceptions import EngineUnavailable, FetchError
@@ -492,7 +495,7 @@ def test_window_on_every_kind_of_machine() -> None:
             mock.patch.object(browsers, "browser_zone", return_value="Asia/Tokyo") as zone,
             browsers.open_window(headless, "http://h:1") as window,
         ):
-            zone.assert_called_once_with("http://h:1")
+            zone.assert_called_once_with("http://h:1", 60.0)
             assert window.env.pop("TZ") == "Asia/Tokyo", "every browser shows the same clock"
             found = (window.hidden, window.brave, memory in window.args, window.env)
         assert found == expected, (no_screen, brave, xvfb, headless, found)
@@ -534,6 +537,84 @@ def test_time_zone_fits_the_address() -> None:
         assert found == (expected, expected), (system, names, way, answers, found)
         assert ask.call_count == len(answers)
         assert all(call.args[1] == way for call in ask.call_args_list)
+
+
+def test_time_zone_never_holds_up_a_request() -> None:
+    """A slow answer is waited for only a moment, not at all when cancelled, and kept."""
+    asked, answer, cancelled = threading.Event(), threading.Event(), threading.Event()
+
+    def slow(*_: Any) -> str:
+        asked.set()
+        answer.wait(20)
+        return '{"timezone":"America/Chicago"}'
+
+    with (
+        mock.patch.object(clock.sys, "platform", "linux"),
+        mock.patch.object(clock.time, "tzname", ("UTC", "UTC")),
+        mock.patch.object(clock, "_ask", side_effect=slow),
+        mock.patch.dict(clock._known, clear=True),
+    ):
+        started = time.monotonic()
+        assert clock.browser_zone(None, 2.0) == "America/New_York"
+        assert asked.is_set() and 0.4 < time.monotonic() - started < 2.0
+        cancelled.set()
+        token = processes.STOP.set(cancelled)
+        try:
+            started = time.monotonic()
+            clock.browser_zone(None, 60.0)
+            assert time.monotonic() - started < 1.0
+        finally:
+            processes.STOP.reset(token)
+        answer.set()
+        end = time.monotonic() + 10
+        while None not in clock._known and time.monotonic() < end:
+            time.sleep(0.01)
+        assert clock.browser_zone(None, 2.0) == "America/Chicago"
+        for number in range(3 * clock._MOST_KNOWN):
+            clock._find_zone(f"http://proxy.test:{number}")
+        assert len(clock._known) <= clock._MOST_KNOWN
+
+
+def test_cancelled_request_starts_no_browser() -> None:
+    """A request cancelled before its browser starts never starts it."""
+    cancelled = threading.Event()
+    cancelled.set()
+    token = processes.STOP.set(cancelled)
+    try:
+        with mock.patch.object(processes.subprocess, "Popen") as start:
+            processes.run_worker("fake", sys.executable, Path("worker.py"), {}, 20.0)
+    except FetchError as exc:
+        assert "cancelled" in str(exc) and not start.called
+    else:
+        raise AssertionError("a cancelled request must end")
+    finally:
+        processes.STOP.reset(token)
+
+
+def test_browser_gets_only_the_time_that_is_left() -> None:
+    """What the window and its time zone take counts as time of the browser."""
+    jobs: list[dict[str, Any]] = []
+
+    @contextmanager
+    def slow_window(*_: Any, **__: Any) -> Iterator[Any]:
+        time.sleep(0.5)
+        yield mock.Mock(args=(), brave=None, hidden=False, env={})
+
+    def worker(*args: Any, **_: Any) -> dict[str, Any]:
+        jobs.append(args[3])
+        return {"ok": False, "error": "enough"}
+
+    for module, engine in (
+        (seleniumbase_engine, SeleniumBaseEngine()), (scrapling_engine, ScraplingEngine()),
+    ):
+        with (
+            mock.patch.object(module, "open_window", slow_window),
+            mock.patch.object(module, "run_worker", worker),
+            suppress(FetchError),
+        ):
+            engine.request("GET", "https://example.test/", timeout=5.0)
+    left = jobs[0]["timeout"], jobs[1]["timeout_ms"] / 1000
+    assert all(4.0 < seconds <= 4.55 for seconds in left), left
 
 
 def test_browser_that_starts_late_gets_another_try() -> None:
@@ -945,9 +1026,12 @@ def test_datadome_slider_is_moved_to_its_end() -> None:
             frame = mock.Mock(websocket_url="ws://h:1/devtools/iframe/7")
             frame.target.configure_mock(type_="iframe", url=address)
             frame.send = self._answer
-            other = mock.Mock()
+            other, gone = mock.Mock(), mock.Mock()
             other.target.configure_mock(type_="iframe", url="https://ads.test/")
-            self.targets, self.frame = [other, frame], frame
+            # The frame of an earlier page stays in the list, and nobody answers there.
+            gone.target.configure_mock(type_="iframe", url=address)
+            gone.send.side_effect = ConnectionError("this frame is gone")
+            self.targets, self.frame = [other, gone, frame, gone], frame
 
         def _answer(self, command: Any) -> Any:
             self.asked.append(next(command)["params"]["expression"])

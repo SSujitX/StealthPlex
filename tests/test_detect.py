@@ -655,18 +655,47 @@ def test_imperva_interruption_page() -> None:
     assert detect_block(_response(body=article, content_type="text/html")) is None
 
 
+def test_large_check_pages() -> None:
+    """A check with a success status is found in a page of any size, an article about it is not."""
+    filler = f"<style>{'a{}' * 20_000}</style>"
+    akamai = '<div id="sec-if-cpt-container" role="main"></div>'
+    for check, vendor in (
+        (f"<title>Pardon Our Interruption</title>{filler}", "imperva"),
+        (f"<html>{filler}{akamai}</html>", "akamai"),
+    ):
+        for headers in ({"content-type": "text/html"}, {}):
+            _expect(_response(body=check, headers=headers), vendor, "challenge")
+    article = f"<h1>What is sec-if-cpt-container?</h1>{filler}"
+    assert detect_block(_response(body=article, content_type="text/html")) is None
+
+
+def test_json_checks_with_any_content_type() -> None:
+    """Some servers send the JSON of a check as plain text, or do not say what it is."""
+    datadome = '{"url":"https://geo.captcha-delivery.com/captcha/?initialCid=A&cid=b&t=fe"}'
+    for headers in (
+        {"content-type": "application/json"}, {"content-type": "text/plain"},
+        {"content-type": "text/html"}, {},
+    ):
+        block = detect_block(_response(status=403, body=datadome, headers=headers))
+        assert block is not None and block.vendor == "datadome", (headers, block)
+
+
 def test_google() -> None:
     """Google's captcha and its page that only runs a script are no search results."""
     script = '<noscript><meta content="0;url=/httpservice/retry/enablejs?sei=1"></noscript>'
-    empty = f"<title>Google Search</title>{script}<script>{'x;' * 40_000}</script>"
+    retry = '<a href="/search?q=lamp&amp;emsg=SG_REL&amp;sei=1">here</a>'
+    empty = f"<title>Google Search</title>{script}{retry}<script>{'x;' * 40_000}</script>"
+    nothing = f"<title>lamp - Google Search</title>{script}<p>No page has your words.</p>"
     results = f"<title>lamp - Google Search</title>{script}<h3 class=a>A lamp</h3>"
     for url, status, body, kind in (
         ("https://www.google.com/search?q=lamp", 200, empty, "challenge"),
         ("https://www.google.co.uk/search?q=lamp", 200, empty, "challenge"),
         ("https://www.google.com/search?q=lamp", 200, results, None),
+        ("https://www.google.com/search?q=lamp", 200, nothing, None),
         ("https://www.google.com/sorry/index?continue=a", 429, "<html>robot</html>", "captcha"),
         ("https://www.google.com/maps", 200, empty, None),
         ("https://notgoogle.com/search?q=lamp", 200, empty, None),
+        ("https://not-google.com/search?q=lamp", 200, empty, None),
         ("https://example.test/?u=https://www.google.com/sorry/", 200, empty, None),
     ):
         for headers in ({"content-type": "text/html"}, {}):

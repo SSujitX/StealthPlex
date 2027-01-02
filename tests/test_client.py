@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import chain
@@ -27,6 +28,7 @@ from StealthPlex.cookies import cookie_matches, parse_set_cookie
 from StealthPlex.engines import registry
 from StealthPlex.engines.base import CONNECT_TIMEOUT, HTTP_TIMEOUT, is_importable
 from StealthPlex.engines.registry import create_engine
+from StealthPlex.engines.seleniumbase import engine as seleniumbase_engine
 from StealthPlex.exceptions import BrowserUnavailable, EscalationExhausted, FetchError
 from StealthPlex.fallback_client import FallbackClient
 from StealthPlex.headers import natural_headers
@@ -488,6 +490,62 @@ def test_refused_shared_pass_opens_one_browser() -> None:
     assert texts == ["real"] * 6 and len(browser.calls) == 2, (texts, len(browser.calls))
 
 
+def test_shared_pass_is_tried_by_the_next_engine() -> None:
+    """A pass nobody has answered to is not a refused one, so no second browser opens."""
+    class Glitch(Exception):
+        """curl error with a code."""
+
+        code = 35
+
+    def broken(method: str, url: str, options: dict[str, Any]) -> Response:
+        if options.get("identity"):
+            raise Glitch("curl: (35)")
+        fetch._session.remember_pass(SITE, CHROME, None, cookies=[CLEARANCE])
+        return needs_pass(method, url, options)
+
+    browser = FakeBrowser("seleniumbase", passes)
+    fast, other = FakeHttp("curl_cffi", broken), FakeHttp("wreq", needs_pass)
+    with Engines(curl_cffi=fast, wreq=other, seleniumbase=browser):
+        fetch = Fetch()
+        answer = fetch.get(SITE)
+    assert answer.text == "real GET" and not browser.calls, (answer, browser.calls)
+
+
+def test_browser_solves_every_kind_of_check() -> None:
+    """The browser presses buttons and moves sliders of all companies, not only Cloudflare's."""
+    datadome = "<script>var dd={'rt':'c','host':'geo.captcha-delivery.com'}</script>"
+    button = "<title>Access to this page has been denied</title><div id='px-captcha'></div>"
+    jobs: list[dict[str, Any]] = []
+
+    def worker(*args: Any, **_: Any) -> dict[str, Any]:
+        jobs.append(args[3])
+        return {
+            "ok": True, "html": "<html>real</html>", "url": SITE, "cookies": [], "status": 200,
+            "user_agent": CHROME.user_agent, "client_hints": {},
+        }
+
+    window = SimpleNamespace(args=(), brave=None, hidden=False, env={})
+    for body, waits in ((CHALLENGE, True), (datadome, False), (button, False)):
+        def site(method: str, url: str, _: Any, body: str = body) -> Response:
+            return make_response("curl_cffi", 403, body, url)
+
+        fast = FakeHttp("curl_cffi", site)
+        with (
+            mock.patch.object(seleniumbase_engine, "open_window", lambda *_: nullcontext(window)),
+            mock.patch.object(seleniumbase_engine, "run_worker", worker),
+            Engines(curl_cffi=fast, seleniumbase=seleniumbase_engine.SeleniumBaseEngine()),
+        ):
+            assert Fetch(remember=False).get(SITE).text == "<html>real</html>"
+        assert jobs[-1]["solve"] is True, body
+        scrapling = FakeBrowser("scrapling", passes)
+        with Engines(curl_cffi=fast, scrapling=scrapling):
+            Fetch(remember=False, fallback=["curl_cffi", "scrapling"]).get(SITE)
+        assert scrapling.calls[0][2].get("solve_cloudflare", True) is waits, body
+        with Engines(curl_cffi=fast, seleniumbase=(browser := FakeBrowser("seleniumbase", passes))):
+            Fetch(remember=False).get(SITE, solve_cloudflare=False)
+        assert browser.calls[0][2]["solve_cloudflare"] is False, "the caller decides"
+
+
 def test_form_goes_out_once_with_a_shared_pass() -> None:
     """A form the site itself refused with another thread's pass is not sent again."""
     reached: list[str] = []
@@ -855,16 +913,17 @@ def test_saved_pass_is_never_newer() -> None:
 
 
 def test_pass_is_saved_before_others_may_drop_it() -> None:
-    """While a pass is written down, no other request can take it for the refused one."""
+    """While a pass is written down others may read it, but not take it for the refused one."""
     free: list[bool] = []
 
     class _Book(Passbook):
         def save(self, *_: Any) -> None:
-            """Note if another thread could change the passes now."""
+            """Note if another thread could read the passes now, and if it could drop one."""
             def look() -> None:
-                free.append(lock.acquire(blocking=False))
-                if free[-1]:
-                    lock.release()
+                for lock in (session._lock, session._book_lock):
+                    free.append(lock.acquire(blocking=False))
+                    if free[-1]:
+                        lock.release()
 
             other = threading.Thread(target=look)
             other.start()
@@ -872,9 +931,46 @@ def test_pass_is_saved_before_others_may_drop_it() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         session = Session(_Book(Path(tmp) / "passes.json"))
-        lock = session._lock
         session.remember_pass(SITE, CHROME, None, None, [CLEARANCE])
-    assert free == [False], free
+    assert free == [True, False], free
+
+
+def test_event_loop_goes_on_while_passes_are_saved() -> None:
+    """Another program may keep the saved passes locked; other tasks do not wait for it."""
+    busy, done = threading.Event(), threading.Event()
+    in_time: list[bool] = []
+
+    def slow(*_: Any) -> None:
+        busy.set()
+        in_time.append(done.wait(5))
+
+    def refuses(method: str, url: str, options: dict[str, Any]) -> Response:
+        return needs_pass(method, url, {"cookie_list": ()})
+
+    async def get(fetch: AsyncFetch) -> None:
+        busy.clear()
+        done.clear()
+        task = asyncio.create_task(fetch.get(SITE))
+        while not busy.is_set() and not task.done():
+            await asyncio.sleep(0.01)
+        fetch._session.pass_for(SITE, None)
+        done.set()
+        await asyncio.wait([task])
+
+    async def main() -> None:
+        fetch = AsyncFetch()
+        await get(fetch)
+        fast.answer = refuses
+        await get(fetch)
+
+    fast, browser = FakeHttp("curl_cffi", needs_pass), FakeBrowser("seleniumbase", passes)
+    with (
+        Engines(curl_cffi=fast, seleniumbase=browser),
+        mock.patch.object(Passbook, "save", slow),
+        mock.patch.object(Passbook, "drop", slow),
+    ):
+        asyncio.run(main())
+    assert len(in_time) >= 2 and all(in_time), in_time
 
 
 def test_programs_share_the_saved_passes() -> None:
@@ -1174,6 +1270,67 @@ def test_cloudscraper_threads() -> None:
         server.shutdown()
 
 
+def sent_headers(engine: Any, method: str, **options: Any) -> dict[str, str]:
+    """Return the headers an engine sends, in their order, with its sync or async client."""
+    seen, listener = list[bytes](), socket.create_server(("127.0.0.1", 0))
+
+    def answer() -> None:
+        client, _ = listener.accept()
+        with client:
+            seen.append(client.recv(65536))
+            client.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+
+    async def send() -> None:
+        try:
+            await engine.arequest(method, url, **options)
+        finally:
+            await engine.aclose()
+
+    with listener:
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+        if "headers" in options:
+            options["headers"] = natural_headers(
+                method, url, options["headers"], json=options.get("json")
+            )
+        if Fetch is AsyncInThreads:
+            asyncio.run(send())
+        else:
+            engine.request(method, url, **options)
+        thread.join(5)
+    lines = seen[0].split(b"\r\n\r\n")[0].decode().splitlines()[1:]
+    return {name.lower(): value for name, value in (line.split(": ", 1) for line in lines)}
+
+
+def test_wreq_sends_whole_browsers() -> None:
+    """Without one header the others stay, and a pass of Firefox brings nothing of Chrome."""
+    if not is_importable("wreq"):
+        print("  skipped wreq: not installed")
+        return
+    engine = create_engine("wreq")
+    usual = sent_headers(engine, "GET", headers={"X-Own": "1"})
+    for name in ("Referer", "Accept-Language", "Upgrade-Insecure-Requests"):
+        rest = sent_headers(engine, "GET", headers={"X-Own": "1", name: None})
+        expected = {k: v for k, v in usual.items() if k not in (name.lower(), "host", "priority")}
+        rest = {k: v for k, v in rest.items() if k not in ("host", "priority")}
+        assert list(rest.items()) == list(expected.items()), (name, rest, expected)
+    kept = sent_headers(engine, "GET", headers={"Referer": None}, default_headers=True)
+    assert "sec-fetch-mode" in kept and "sec-ch-ua" in kept, kept
+    plain = sent_headers(engine, "GET", headers={"X-Own": "1"}, default_headers=False)
+    assert "sec-fetch-mode" not in plain, plain
+    for method, extra in (("GET", {}), ("POST", {"json": {"a": 1}})):
+        sent = sent_headers(
+            engine, method, headers={}, identity=FIREFOX, cookies={"c": "1"}, **extra
+        )
+        assert sent["user-agent"] == FIREFOX.user_agent, sent
+        assert not [name for name in sent if name.startswith("sec-ch-")], sent
+        assert sent["accept-language"] == "en-US,en;q=0.5", sent
+        names = [name for name in sent if name not in ("host", "connection")]
+        assert names[:4] == ["user-agent", "accept", "accept-language", "accept-encoding"], names
+    engine.close()
+
+
 def test_headers_come_in_the_order_of_chrome() -> None:
     """Both HTTP engines send what Chrome sends, in its order, and nothing of their own."""
     brands = "sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform upgrade-insecure-requests x-own"
@@ -1198,26 +1355,12 @@ def test_headers_come_in_the_order_of_chrome() -> None:
             ("GET", page, None, {}), ("POST", form, None, {"data": {"a": "1"}}),
             ("POST", api, None, {"json": {"a": 1}}), ("POST", api, passed, {"json": {"a": 1}}),
         ):
-            seen, listener = list[bytes](), socket.create_server(("127.0.0.1", 0))
-
-            def answer(listener: socket.socket = listener, seen: list[bytes] = seen) -> None:
-                client, _ = listener.accept()
-                with client:
-                    seen.append(client.recv(65536))
-                    client.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
-
-            with listener:
-                thread = threading.Thread(target=answer, daemon=True)
-                thread.start()
-                url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
-                headers = natural_headers(method, url, {"X-Own": "1"}, json=body.get("json"))
-                engine.request(
-                    method, url, headers=headers, cookies={"c": "1"}, identity=identity, **body
-                )
-                thread.join(5)
-            lines = seen[0].split(b"\r\n\r\n")[0].decode().lower().splitlines()[1:]
+            sent = sent_headers(
+                engine, method, headers={"X-Own": "1"}, cookies={"c": "1"}, identity=identity,
+                **body,
+            )
             # wreq sends one header more on a connection without HTTP/2.
-            got = [line.split(":")[0] for line in lines if not line.startswith("priority:")]
+            got = [name for name in sent if name != "priority"]
             assert " ".join(got) == expected, (name, method, got)
         engine.close()
 
