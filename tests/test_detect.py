@@ -348,6 +348,23 @@ def test_aws_waf() -> None:
     assert detect_block(_response(status=202, headers={})) is None
 
 
+def test_checks_known_only_by_their_page() -> None:
+    """booking.com and hyatt.com send the script of AWS and Kasada, a browser shows no headers."""
+    aws = (
+        "<title></title><script src='/__challenge_x/challenge.js'></script>"
+        "<div id='challenge-container'></div><script>AwsWafIntegration.getToken()</script>"
+        "<noscript><h1>JavaScript is disabled</h1></noscript>"
+    )
+    kasada = "<script>window.KPSDK={}</script><script src='/1/2/ips.js?x=1'></script>"
+    html = {"content-type": "text/html"}
+    _expect(_response(status=202, headers=html, body=aws), "aws_waf", "challenge")
+    _expect(_response(status=202, headers={}, body=aws), "aws_waf", "challenge")
+    _expect(_response(status=429, headers={}, body=kasada), "kasada", "challenge")
+    shop = f"<h1>Shoes</h1><p>{'text ' * 20}</p>{kasada}"
+    assert detect_block(_response(status=200, headers=html, body=shop)) is None
+    assert detect_block(_response(status=200, headers=html, body=aws + "x" * 20_000)) is None
+
+
 def test_rate_limit_and_retry_after() -> None:
     """429 maps to rate_limit and parses Retry-After in both forms."""
     block = _expect(_response(status=429), "unknown", "rate_limit")

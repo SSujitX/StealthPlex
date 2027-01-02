@@ -61,6 +61,7 @@ _AKAMAI_REF_RE = re.compile(
     r"\breference\b\s*:?\s*(?:&#32;\s*)?(?:#|&#35;)\s*[0-9a-f]+(?:\.|&#46;)[0-9a-f]+"
 )
 _IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource")
+_KASADA_SCRIPT_RE = re.compile(r"<script[^>]*/ips\.js\b")
 
 # (vendor, kind, texts of which one is enough)
 _SUBSTRING_RULES: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
@@ -105,9 +106,11 @@ def detect_block(response: Response) -> Block | None:
         return None
 
     if scan and status < 400 and headers:
-        # With a real success status only Imperva still sends a check, as a tiny page.
-        if len(raw) <= _SMALL_PAGE and _IMPERVA_FRAME_RE.search(low):
-            return Block("imperva", "challenge", retry_after=retry_after)
+        # Some checks come with a success status, as a tiny page.
+        if len(raw) <= _SMALL_PAGE:
+            if _IMPERVA_FRAME_RE.search(low):
+                return Block("imperva", "challenge", retry_after=retry_after)
+            return _script_check(low, retry_after)
     elif scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
         block = _cloudflare_body_block(low, status, headers, retry_after)
         if block is None:
@@ -280,8 +283,22 @@ def _cf_code_allowed(low: str, status: int, headers: dict[str, str]) -> bool:
     return len(low) <= 2000 and bool(_CF_SHORT_ERROR_RE.fullmatch(_visible_text(low)))
 
 
+def _script_check(low: str, retry_after: float | None) -> Block | None:
+    """Detect the pages of AWS and Kasada that hold nothing but their script."""
+    if "awswafintegration" in low and "challenge-container" in low:
+        return Block("aws_waf", "challenge", retry_after=retry_after)
+    if "awswafcaptcha" in low and "captcha-container" in low:
+        return Block("aws_waf", "captcha", retry_after=retry_after)
+    if "kpsdk" in low and _KASADA_SCRIPT_RE.search(low) and not _visible_text(low):
+        return Block("kasada", "challenge", retry_after=retry_after)
+    return None
+
+
 def _vendor_body_block(low: str, status: int, retry_after: float | None) -> Block | None:
     """Detect non-Cloudflare bot vendors in the lowered body."""
+    check = _script_check(low, retry_after) if len(low) <= _SMALL_PAGE else None
+    if check is not None:
+        return check
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return Block("datadome", "captcha", retry_after=retry_after)
     # Imperva puts its script on normal pages too; its check is a frame or nothing but the script.
