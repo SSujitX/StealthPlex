@@ -10,13 +10,21 @@
 | `Client` as factory | **`Fetch(engine=...)`** — `Client` only as upstream wreq type |
 | `Engine` as factory callable | **`Fetch(engine=...)`** — `Engine` Protocol in `engines/base.py` only |
 
+`AsyncFetch` is the async twin of `Fetch()`, with the same settings and the same `Response`.
+
+## Goal
+
+Users ask for a page and get it. They never choose an engine, a stealth option or a browser:
+`Fetch()` and `AsyncFetch()` do all of that. `engine=` and `fallback=` are for experts and stay
+out of the README; they are described in `docs/advanced.md`.
+
 ## Tooling
 
 - **uv only** (`uv sync`, `uv add`, `uv run`, `uv lock`)
 - Python `>=3.11`; manual check `uv run tests/test_*.py` (no pytest/ruff)
-- Extras: `uv sync --extra wreq|curl_cffi|cloudscraper|scrapling|seleniumbase|camoucat|all`
-- `camoucat` conflicts with `scrapling` and `all` (other Playwright version); next to other
-  engines it runs in its own environment: `python -m StealthPlex install camoucat`
+- Every install has curl_cffi, wreq, seleniumbase and scrapling; `cloudscraper` is an extra
+- `camoucat` needs another Playwright version than scrapling, so it runs in its own
+  environment: `python -m StealthPlex install camoucat`
 
 ## Libraries
 
@@ -29,7 +37,8 @@
 | seleniumbase | `seleniumbase` | `seleniumbase` | L4 | https://github.com/seleniumbase/SeleniumBase |
 | camoucat | `camoucat` | `camoucat` | L4 | https://github.com/daijro/camoucat |
 
-- Core install has no engines; `Fetch(engine=...)` needs the matching extra
+- `pyproject.toml` names the oldest engine versions that passed all tests; a daily workflow
+  tests newer ones on real Cloudflare pages, raises them and releases a patch version
 - `DEFAULT_FALLBACK`: curl_cffi→wreq→seleniumbase→scrapling→camoucat (installed only);
   on Linux without a screen seleniumbase comes first if Brave and Xvfb are installed and
   headless is not True, otherwise camoucat
@@ -84,7 +93,10 @@ resp = fetch.get(url)                  # StealthPlex.response.Response
 - `Fetch(engine=...)` and `Fetch(fallback=...)` mutually exclusive
 - `Fetch()`: `DEFAULT_FALLBACK`, skip uninstalled
 - `fallback=[...]`: custom engine order only
-- Never auto `pip install` extras, never download a browser during a request
+- Never change Python packages at run time
+- The first request that needs a browser may set one up (`provision.py`): only once, with a
+  message, checked by SHA-256, never through the proxy of the user, off with
+  `STEALTHPLEX_NO_DOWNLOAD=1`
 
 ## Layout (no `src/` — package at repo root)
 
