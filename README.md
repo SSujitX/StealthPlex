@@ -119,7 +119,7 @@ pip install "StealthPlex[cloudscraper]"
 
 #### Browsers
 
-SeleniumBase and Scrapling use the Google Chrome on your machine. On Linux, SeleniumBase uses [Brave](https://brave.com/linux/) when it is installed, because Cloudflare refuses Chrome on Linux servers. Without Chrome, Scrapling can use its own Chromium: `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request. `python -m StealthPlex status` shows what is installed.
+`Fetch()` uses the Google Chrome on your machine. On Linux it uses [Brave](https://brave.com/linux/) when it is installed, because Cloudflare refuses Chrome on Linux servers. Brave also takes over when Chrome is missing. Scrapling can use its own Chromium instead: `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request. `python -m StealthPlex status` shows what is installed.
 
 #### Install multiple specific engines
 
@@ -292,6 +292,7 @@ RUN pip install "StealthPlex[all]"
 Other providers may behave differently, so measure yours: `python tests/test_server.py smart` from this repository.
 
 - **Screen:** Brave needs `Xvfb`. Cloudflare refuses it with `headless=True`.
+- **Traffic:** a first visit with a Cloudflare check takes 5 to 8 MB, later requests only the page itself.
 - **Docker:** start the container with `docker run --init`. Without it, ended browser processes stay in the process list as zombies.
 - **IP address:** many sites distrust data-center addresses, and no engine can change that. Use a proxy. The browser and the fast requests both go through it, because a pass only counts for the address that earned it. Use a proxy that keeps one address, not one that changes it on every request.
 - **Options:** `Fetch(headless=True)` always hides the browser, `headless=False` always shows it. `browser_timeout=90` is the time all browsers together may take for one request. `timeout=` on a request counts for the fast engines only.

@@ -16,7 +16,7 @@ Install the optional engine dependency:
 uv sync --extra seleniumbase
 ```
 
-It uses the Google Chrome on your machine. On Linux `Fetch()` starts [Brave](https://brave.com/linux/) instead when it is installed, because Cloudflare refuses Chrome on Linux servers.
+It uses the Google Chrome on your machine. `Fetch()` starts [Brave](https://brave.com/linux/) instead when Chrome is missing, and on Linux whenever Brave is installed, because Cloudflare refuses Chrome on Linux servers. With the handle below you choose the browser yourself, for example `sb_cdp.Chrome(url, browser_executable_path="/opt/brave.com/brave/brave")`.
 
 ---
 
@@ -109,8 +109,10 @@ asyncio.run(main())
 
 ## 3. Fallback Client Integration
 
-In `Fetch()`, `seleniumbase` is the first browser. It runs only when a site asks for a
-browser, such as for a Cloudflare challenge. It starts Chrome in direct CDP mode, without a
+In `Fetch()`, `seleniumbase` is the first browser; on a Linux server only if Brave and `Xvfb`
+are installed, otherwise Camoucat goes first. It runs only when a site asks for a browser, such
+as for a Cloudflare challenge. It starts Chrome or Brave in direct CDP mode, without a
 WebDriver, waits for the challenge and calls `solve_captcha()` (pass `solve_captcha=False` to
 skip). The pass it earns is reused by the fast HTTP engines. On a Linux server it opens its
-window on a virtual screen (Xvfb) when there is one, and runs headless otherwise.
+window on a virtual screen (Xvfb) when there is one, and runs headless otherwise. Cloudflare
+refuses headless browsers on Linux.
