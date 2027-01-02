@@ -12,8 +12,8 @@ The **scrapling** engine is an adaptive web scraping and stealth crawling framew
 It comes with every install of StealthPlex.
 
 > [!NOTE]
-> Scrapling uses Google Chrome when it is installed. Without Chrome, install its own browser once:
-> `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request.
+> With `Fetch()` there is nothing to do. With the handle below, Scrapling uses its own Chromium, which
+> you install once with `python -m StealthPlex install scrapling`, or your Chrome with `real_chrome=True`.
 
 ---
 
@@ -113,8 +113,7 @@ spider.start()
 In `Fetch()`, `scrapling` is the second browser. It runs when a site asks for a browser and
 `seleniumbase` is missing or did not pass the challenge. It solves Cloudflare by default
 (pass `solve_cloudflare=False` to skip), and the pass it earns is reused by the fast HTTP
-engines. On a Linux server it opens its window on a virtual screen (Xvfb) when there is one,
-and runs headless otherwise.
+engines. On Linux it opens the same Brave as `seleniumbase`, elsewhere Chrome.
 
 Here Scrapling runs in its own process with a time limit, so a page that never finishes
 loading cannot hang your program and no browser stays behind. `Response.handle` is therefore

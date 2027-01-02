@@ -11,7 +11,7 @@ The **seleniumbase** engine is the ultimate, hard-target browser automation laye
 
 It comes with every install of StealthPlex.
 
-It uses the Google Chrome on your machine. `Fetch()` starts [Brave](https://brave.com/linux/) instead when Chrome is missing, and on Linux whenever Brave is installed and can open a window, because Cloudflare refuses Chrome on Linux servers. With the handle below you choose the browser yourself, for example `sb_cdp.Chrome(url, browser_executable_path="/opt/brave.com/brave/brave")`.
+`Fetch()` uses the Google Chrome on your machine, and [Brave](https://brave.com) on Linux or when Chrome is missing, because Cloudflare refuses Chrome on Linux servers. If there is no Brave, it sets one up by itself. With the handle below you choose the browser yourself, for example `sb_cdp.Chrome(url, browser_executable_path="/opt/brave.com/brave/brave")`.
 
 ---
 
@@ -104,10 +104,9 @@ asyncio.run(main())
 
 ## 3. Fallback Client Integration
 
-In `Fetch()`, `seleniumbase` is the first browser; on a Linux server only if Brave and `Xvfb`
-are installed and `headless` is not `True`, otherwise Camoucat goes first. It runs only when a
-site asks for a browser, such as for a Cloudflare challenge. It starts Chrome or Brave in direct
+In `Fetch()`, `seleniumbase` is the first browser. It runs only when a site asks for a
+browser, such as for a Cloudflare challenge. It starts Chrome or Brave in direct
 CDP mode, without a WebDriver, waits for the challenge and calls `solve_captcha()` (pass
 `solve_captcha=False` to skip). The pass it earns is reused by the fast HTTP engines. On a Linux
-server it opens its window on a virtual screen (Xvfb) when there is one, and runs headless
-otherwise. Cloudflare refuses a headless Brave there.
+server without a screen, Brave opens its window in memory. That is not the same as
+`headless=True`, which Cloudflare refuses there.

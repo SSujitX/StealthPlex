@@ -28,29 +28,33 @@ out of the README; they are described in `docs/advanced.md`.
 
 ## Libraries
 
-| Engine | PyPI | Extra | Layer | GitHub |
-|--------|------|-------|-------|--------|
-| wreq | `wreq` | `wreq` | L1 | https://github.com/0x676e67/wreq-python |
-| curl_cffi | `curl-cffi` | `curl_cffi` | L1 | https://github.com/lexiforest/curl_cffi |
-| cloudscraper | `cloudscraper` | `cloudscraper` | L2 | https://github.com/VeNoMouS/cloudscraper |
-| scrapling | `scrapling` | `scrapling` | L3 | https://github.com/D4Vinci/Scrapling |
-| seleniumbase | `seleniumbase` | `seleniumbase` | L4 | https://github.com/seleniumbase/SeleniumBase |
-| camoucat | `camoucat` | `camoucat` | L4 | https://github.com/daijro/camoucat |
+| Engine | PyPI | Installed | Layer | GitHub |
+|--------|------|-----------|-------|--------|
+| wreq | `wreq` | always | L1 | https://github.com/0x676e67/wreq-python |
+| curl_cffi | `curl-cffi` | always | L1 | https://github.com/lexiforest/curl_cffi |
+| cloudscraper | `cloudscraper` | extra `cloudscraper` | L2 | https://github.com/VeNoMouS/cloudscraper |
+| scrapling | `scrapling` | always | L3 | https://github.com/D4Vinci/Scrapling |
+| seleniumbase | `seleniumbase` | always | L4 | https://github.com/seleniumbase/SeleniumBase |
+| camoucat | `camoucat` | own environment | L4 | https://github.com/daijro/camoucat |
 
 - `pyproject.toml` names the oldest engine versions that passed all tests; a daily workflow
   tests newer ones on real Cloudflare pages, raises them and releases a patch version
 - `DEFAULT_FALLBACK`: curl_cffi→wreq→seleniumbase→scrapling→camoucat (installed only);
-  on Linux without a screen seleniumbase comes first if Brave and Xvfb are installed and
-  headless is not True, otherwise camoucat
-- The seleniumbase engine starts Brave in a window on Linux, and anywhere if Chrome is missing:
+  on Linux without a screen seleniumbase comes first if there is a Brave and headless is not
+  True, otherwise camoucat
+- seleniumbase and scrapling start Brave in a window on Linux, and anywhere if Chrome is missing:
   Cloudflare refuses Chrome, Edge, camoucat and a headless Brave on Linux servers
-- Brave always gets `--disable-component-update`: without it each start downloads 30 to 90 MB
+- Without a screen Brave draws its window into memory (`--ozone-platform=headless`, not
+  `--headless`), so no Xvfb is needed; Chrome and camoucat still use Xvfb
+- Never click a Cloudflare check earlier than SeleniumBase does: clicks in the first second
+  failed 0 of 8, and its fast mode made Windows worse
+- Every browser gets `--disable-component-update`: without it Brave downloads 30 to 90 MB per start
 - cloudscraper is opt-in only: no PyPI release since 2023
 
 ## User API (two paths only)
 
 ```python
-from StealthPlex import Fetch
+from StealthPlex import AsyncFetch, Fetch
 
 # Bound engine: full upstream API on the fetch handle
 fetch = Fetch(engine="curl_cffi")
@@ -66,8 +70,9 @@ scraper = fetch.create_scraper(browser="chrome")
 scraper.get(url)
 
 # Smart client: fast HTTP first, browser only when the site asks for one
-fetch = Fetch()                        # also proxy=, headless=, browser_timeout=
+fetch = Fetch()                        # also proxy=, headless=, browser_timeout=, remember=, progress=
 resp = fetch.get(url)                  # StealthPlex.response.Response
+page = await AsyncFetch().get(url)     # the async twin, same settings and Response
 ```
 
 | Need | Use |
@@ -104,11 +109,16 @@ resp = fetch.get(url)                  # StealthPlex.response.Response
 StealthPlex/                         # repo root
   StealthPlex/                       # import StealthPlex (capital S and P)
     factory.py / factory.pyi      # Fetch()
-    fallback_client.py          # FallbackClient: picks the engine, reuses passes
+    fallback_client.py          # FallbackClient and AsyncFallbackClient: only the verbs
+    router.py                   # Router: picks the engine, reuses passes; for both clients
+    steps.py                    # the steps of a request, run by threads or by asyncio
+    options.py / headers.py     # options of a request, headers of a real browser
     detect.py / blocks.py       # which kind of block a response is
     session.py / cookies.py     # cookies per site, earned passes
+    passbook.py / home.py       # passes kept in ~/.stealthplex/passes.json
+    provision.py / progress.py  # sets up Brave by itself, messages on stderr
     identity.py                 # Cookie, Identity (browser that earned a pass)
-    browsers.py                 # Chrome and Brave lookup, Xvfb
+    browsers.py                 # Chrome and Brave lookup, windows on servers
     processes.py                # worker processes: time limit, no process or file left behind
     install.py / __main__.py    # python -m StealthPlex install|status
     engines/
@@ -122,6 +132,7 @@ StealthPlex/                         # repo root
     test_curl_cffi.py           # one file per engine, live
     test_core.py                # offline, also test_detect.py and test_client.py
     test_browsers.py            # fake browsers: time limits, nothing left running
+    test_provision.py           # offline: setup of Brave from a local server, messages
     test_server.py              # live, public Cloudflare test pages
 ```
 
@@ -163,12 +174,12 @@ StealthPlex/                         # repo root
 ## Commands
 
 ```bash
-uv sync --extra curl_cffi && uv run tests/test_curl_cffi.py
-uv sync --extra wreq && uv run tests/test_wreq.py
+uv run tests/test_curl_cffi.py
+uv run tests/test_wreq.py
 uv sync --extra cloudscraper && uv run tests/test_cloudscraper.py
-uv sync --extra scrapling && uv run tests/test_scrapling.py
-uv sync --extra seleniumbase && uv run tests/test_seleniumbase.py
-uv sync --extra all && uv run tests/test_core.py
+uv run tests/test_scrapling.py
+uv run tests/test_seleniumbase.py
+uv run tests/test_core.py
 uv run tests/test_detect.py && uv run tests/test_client.py
 uv run tests/test_browsers.py && uv run tests/test_camoucat.py
 uv run tests/test_server.py            # live, public Cloudflare test pages

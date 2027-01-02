@@ -13,8 +13,7 @@ fetch = Fetch(fallback=["wreq", "seleniumbase"])  # only these two, in this orde
 ```
 
 Normal order: `curl_cffi`, `wreq`, `seleniumbase`, `scrapling`, `camoucat`. The first two send
-fast requests, the others are browsers and only start when a site asks for one. On a Linux server
-without Brave, `camoucat` comes before the other browsers.
+fast requests, the others are browsers and only start when a site asks for one.
 
 ## The engines
 

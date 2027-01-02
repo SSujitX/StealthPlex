@@ -228,8 +228,8 @@ def install_browser() -> int:
     """Set up the browser now, so that no request has to wait for it."""
     try:
         ensure_browser(Messages(True))
-    except BrowserUnavailable as exc:
-        print(f"Error: {exc}")
+    except BrowserUnavailable:
+        # The messages have said what is missing.
         return 1
     print(f"Ready. {browser_line()}")
     return 0
