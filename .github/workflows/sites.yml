@@ -11,10 +11,4 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv venv --python 3.13 && uv pip install . pyautogui python-xlib
       - run: curl -s https://ipinfo.io/json | grep -E "org|region|timezone"
-      - run: |
-          P="uv run --no-sync python lab/pages.py"
-          $P realtor=https://www.realtor.com/ chewy=https://www.chewy.com/ > a.txt 2>&1 &
-          $P stockx=https://stockx.com/sneakers ticket=https://www.ticketmaster.com/; wait; cat a.txt
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: shots, path: shots, retention-days: 1 }
+      - run: uv run --no-sync python lab/real.py
