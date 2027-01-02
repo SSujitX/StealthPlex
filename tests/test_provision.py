@@ -6,6 +6,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,7 @@ class _ReleaseFixture:
         self.sha_overrides: dict[tuple[str, str], str] = {}
         self.cut_first_download_at: int | None = None
         self.stall_seconds: float = 0.0
+        self.first_statuses: list[int] = []
         self.download_delay: float = 0.0
         self.download_requests: int = 0
         self.range_requests: int = 0
@@ -155,6 +157,10 @@ class _ReleaseFixture:
                     range_header = self.headers.get("Range")
                     if range_header:
                         fixture.range_requests += 1
+
+                if fixture.first_statuses:
+                    self.send_error(fixture.first_statuses.pop(0))
+                    return
 
                 if fixture.download_delay > 0:
                     time.sleep(fixture.download_delay)
@@ -316,10 +322,10 @@ def test_stalled_download_times_out() -> None:
     srv.start()
     try:
         with _temp_home() as home:
-            started = time.monotonic()
+            started, seen = time.monotonic(), io.StringIO()
             try:
                 provision.install_brave(
-                    Messages(enabled=False), base_url=srv.base_url, timeout=0.3
+                    Messages(enabled=True, stream=seen), base_url=srv.base_url, timeout=0.3
                 )
             except FetchError as exc:
                 assert "after 3 attempts" in str(exc)
@@ -327,10 +333,80 @@ def test_stalled_download_times_out() -> None:
                 raise AssertionError("stalled download must raise FetchError")
             elapsed = time.monotonic() - started
             assert elapsed < 4.5, f"stall took too long: {elapsed:.2f}s"
+            ends = [line for line in seen.getvalue().splitlines() if "Downloading" in line]
+            assert ends[-1].startswith(("[x]", "✗")), ends
             assert provision.find_managed_brave() is None
             assert list((home / "browsers").glob("*.part")) == []
     finally:
         srv.stop()
+
+
+def test_server_trouble_is_tried_again() -> None:
+    """A busy server gets another chance, a missing file does not, and nothing takes for ever."""
+    srv = _ReleaseFixture()
+    asset, data, sha = _valid_brave_zip("1.101.68", payload_size=200_000)
+    srv.add_release("1.101.68", asset, data, sha)
+    srv.start()
+
+    def install() -> str:
+        return provision.install_brave(
+            Messages(enabled=False), base_url=srv.base_url, timeout=0.5
+        )
+
+    try:
+        for statuses, requests, problem in (
+            ([503], 2, None),
+            ([500, 429], 3, None),
+            ([503, 503, 503], 3, "after 3 attempts: HTTP Error 503"),
+            ([404], 1, "HTTP 404"),
+        ):
+            srv.first_statuses, srv.download_requests = statuses, 0
+            with _temp_home():
+                try:
+                    found = install()
+                except FetchError as exc:
+                    assert problem and problem in str(exc), (problem, str(exc))
+                else:
+                    assert problem is None and Path(found).is_file(), problem
+            assert srv.download_requests == requests, (problem, srv.download_requests)
+        with _temp_home(), mock.patch.object(provision, "DOWNLOAD_LIMIT", -1.0):
+            try:
+                install()
+            except FetchError as exc:
+                assert "too slow" in str(exc)
+            else:
+                raise AssertionError("a download without an end must stop")
+    finally:
+        srv.stop()
+
+
+def test_running_copy_is_noticed() -> None:
+    """A browser that runs is found, also when its process hides which program it is."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve() / "brave-1.0.0"
+        folder.mkdir()
+        name = "python.exe" if os.name == "nt" else "python"
+        program = folder / name
+        # A copy of a small program that only waits.
+        source = shutil.which("ping" if os.name == "nt" else "sleep")
+        assert source
+        shutil.copy2(os.path.realpath(source), program)
+        copy = provision._ManagedCopy(folder, program, "1.0.0", 0.0)
+        assert not provision._is_copy_running(copy)
+        wait = ["-n", "30", "127.0.0.1"] if os.name == "nt" else ["30"]
+        process = subprocess.Popen([str(program), *wait], stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(0.3)
+            if process.poll() is not None:
+                print("  skipped test_running_copy_is_noticed: the copied program does not run")
+                return
+            assert provision._is_copy_running(copy)
+            if sys.platform.startswith("linux"):
+                with mock.patch.object(provision.os, "readlink", side_effect=PermissionError):
+                    assert provision._is_copy_running(copy), "the command line names it too"
+        finally:
+            process.kill()
+            process.wait()
 
 
 def test_two_processes_only_one_downloads() -> None:
@@ -666,7 +742,8 @@ def test_not_root_raises_exact_command_and_never_calls_sudo() -> None:
         (
             "apt",
             {"apt-get": "/usr/bin/apt-get"},
-            "sudo apt-get update && sudo apt-get install -y --no-install-recommends libgbm1 libnss3",
+            "sudo apt-get update && "
+            "sudo apt-get install -y --no-install-recommends libgbm1 libnss3",
         ),
         (
             "dnf",
@@ -833,6 +910,7 @@ def test_parallel_requests_share_one_setup() -> None:
             thread.start()
         for thread in threads:
             thread.join(10)
+        assert not any(thread.is_alive() for thread in threads)
         assert setup.call_count == 1
 
 
@@ -1075,6 +1153,8 @@ def main() -> None:
     test_wrong_sha256_deletes_archive_and_raises()
     test_connection_cut_and_range_resume()
     test_stalled_download_times_out()
+    test_server_trouble_is_tried_again()
+    test_running_copy_is_noticed()
     test_two_processes_only_one_downloads()
     test_killed_process_releases_lock()
     test_unsafe_zip_paths_rejected()
