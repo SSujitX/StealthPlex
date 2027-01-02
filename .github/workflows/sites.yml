@@ -13,9 +13,11 @@ jobs:
       - run: curl -s https://ipinfo.io/json | grep -E "org|region|timezone"
       - run: |
           P="uv run --no-sync python"
-          $P lab/film.py trip https://www.tripadvisor.com/ 1.2 > a.txt 2>&1 &
-          $P lab/film.py pokemon https://www.pokemoncenter.com/ 1.2 > b.txt 2>&1 &
-          $P lab/film.py g2 https://www.g2.com/ 1.2; wait; cat a.txt b.txt; $P lab/film.py etsy https://www.etsy.com/ 1.2
+          $P lab/film.py pokemon1 https://www.pokemoncenter.com/ 1.2 gpu+devices
+          $P lab/film.py etsy1 https://www.etsy.com/ 1.2 gpu+devices
+          $P lab/film.py pokemon2 https://www.pokemoncenter.com/ 1.2
+          $P lab/film.py etsy2 https://www.etsy.com/ 1.2
+          $P lab/film.py g2 https://www.g2.com/ 1.2
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: shots, path: shots, retention-days: 1 }

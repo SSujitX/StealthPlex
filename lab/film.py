@@ -26,9 +26,17 @@ def move(sb, seconds):
 worker._ask_frame = ask_frame
 worker._BY_HAND = {**worker._BY_HAND, "datadome": ((move, float(sys.argv[3])), (move, 1.8))}
 from StealthPlex.browsers import open_window
+kinds = sys.argv[4].split("+") if len(sys.argv) > 4 else []
+EXTRA = ["--use-fake-device-for-media-stream"] if "devices" in kinds else []
+KW = {"extension_dir": os.path.abspath("lab/ext")} if "gpu" in kinds else {}
 with open_window(False) as w:
     worker._STARTED = time.monotonic()
-    sb = worker._start_browser(headless=False, headed=True, browser_args=["--disable-component-update", *w.args], no_tt=True, browser_executable_path=browsers.find_brave())
+    sb = worker._start_browser(headless=False, headed=True, browser_args=["--disable-component-update", *w.args, *EXTRA], no_tt=True, **KW, browser_executable_path=browsers.find_brave())
     try:
-        getattr(worker, '_prepare', lambda _: None)(sb); sb.get(url); html = worker._wait_for_page(sb, time.monotonic() + 30, True); say("end", sb.evaluate(worker._STATUS_JS), len(html), sb.get_title()[:40]); shot(sb, "end")
+        worker._prepare(sb)
+        if kinds and name == "pokemon1":
+            sb.get("https://example.com/"); time.sleep(.3)
+            say("fp", sb.evaluate("(()=>{const g=document.createElement('canvas').getContext('webgl');return g.getParameter(37446)})()"))
+            sb.evaluate("navigator.mediaDevices?navigator.mediaDevices.enumerateDevices().then(d=>{window.__d=d.map(x=>x.kind).join()}):0"); time.sleep(.5); say("devices", sb.evaluate("window.__d"))
+        sb.get(url); html = worker._wait_for_page(sb, time.monotonic() + 30, True); say("end", sb.evaluate(worker._STATUS_JS), len(html), sb.get_title()[:40]); shot(sb, "end")
     finally: sb.driver.stop()
