@@ -135,10 +135,9 @@ class Session:
             and (cookie.expires is None or cookie.expires > today)
             and (cookie_matches(cookie, landed) or cookie_matches(cookie, url))
         ]
-        if self._passbook:
-            for site in {site_of(url), site_of(landed)}:
-                theirs = [cookie for cookie in proof if site_of_host(cookie.domain) == site]
-                self._passbook.save(site, proxy, identity, engine, theirs)
+        # Saved ones come first, or they would seem to be newer than this one.
+        self._look_up(url, proxy)
+        self._look_up(landed, proxy)
         with self._lock:
             self.store(cookies, proxy, identity)
             scopes = {(cookie.domain, cookie.host_only) for cookie in proof}
@@ -150,6 +149,10 @@ class Session:
                 p for p in self._passes if p.proxy != proxy or (p.domain, p.host_only) not in scopes
             ]
             self._passes += [Pass(d, only, proxy, identity, engine, now) for d, only in scopes]
+            if self._passbook:
+                for site in {site_of(url), site_of(landed)}:
+                    theirs = [cookie for cookie in proof if site_of_host(cookie.domain) == site]
+                    self._passbook.save(site, proxy, identity, engine, theirs)
 
     def pass_for(self, url: str, proxy: str | None) -> Pass | None:
         """Return the pass made for the smallest part of the site that holds url, if any."""
@@ -166,14 +169,16 @@ class Session:
         with self._lock:
             if place in self._looked_up:
                 return
-            self._looked_up.add(place)
+            now = time.monotonic()
             for saved in self._passbook.load(*place):
                 self.store(saved.cookies, proxy, saved.identity)
                 scopes = {(cookie.domain, cookie.host_only) for cookie in saved.cookies}
+                # One time for all of them: a pass is refused as a whole.
                 self._passes += [
-                    Pass(domain, only, proxy, saved.identity, saved.engine)
+                    Pass(domain, only, proxy, saved.identity, saved.engine, now)
                     for domain, only in scopes
                 ]
+            self._looked_up.add(place)
 
     def drop_pass(self, refused: Pass, *urls: str) -> None:
         """Forget a pass the site refused, with its cookies; newer and other ones stay."""
