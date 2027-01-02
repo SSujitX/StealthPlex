@@ -245,7 +245,7 @@ class Router:
         """Send the request over fast HTTP; None when no response came back."""
         trail.attempts.append(engine_id)
         for last_try in (False, True):
-            trail.used_pass = earned = self._session.pass_for(job.url, job.proxy)
+            earned = self._session.pass_for(job.url, job.proxy)
             identity = earned.identity if earned else None
             extra: dict[str, Any] = {"identity": identity} if identity else {}
             if job.proxy:
@@ -277,13 +277,14 @@ class Router:
                     ) from None
                 return None
             trail.errors.pop(engine_id, None)
-            trail.unreachable = False
+            trail.unreachable, trail.used_pass = False, earned
             response = self._finish(raw, trail)
             # The cookies of a refusal mark their owner as a bot, also in a browser.
             if response.block is None or response.block.vendor == "unknown":
                 self._session.store(self._received(raw), job.proxy, identity)
             if earned and response.block and response.block.next_step == "browser":
-                self._session.drop_pass(earned, job.url, response.url)
+                places = job.url, response.url
+                yield Work(lambda: self._session.drop_pass(earned, *places))
             return response
         return None
 
@@ -393,9 +394,8 @@ class Router:
             trail.browser_seconds -= time.monotonic() - started
         page, received = self._finish(raw, trail), self._received(raw)
         if page.identity and not page.blocked:
-            self._session.remember_pass(
-                job.url, page.identity, job.proxy, page.url, received, engine_id
-            )
+            learned = job.url, page.identity, job.proxy, page.url, received, engine_id
+            yield Work(lambda: self._session.remember_pass(*learned))
         else:
             self._session.store(received, job.proxy, page.identity)
         return page

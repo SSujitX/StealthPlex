@@ -73,6 +73,8 @@ class Session:
         self._passbook = passbook
         self._looked_up: set[tuple[str, str | None]] = set()
         self._lock = threading.RLock()
+        # Keeps the changes of the file in order; nobody waits for it just to read a pass.
+        self._book_lock = threading.Lock()
         self._cookies: dict[_Key, Cookie] = {}
         self._passes: list[Pass] = []
         self._browser_only: dict[tuple[str, str | None], float] = {}
@@ -138,17 +140,21 @@ class Session:
         # Saved ones come first, or they would seem to be newer than this one.
         self._look_up(url, proxy)
         self._look_up(landed, proxy)
-        with self._lock:
-            self.store(cookies, proxy, identity)
-            scopes = {(cookie.domain, cookie.host_only) for cookie in proof}
-            for host in (host_of(landed), host_of(url)):
-                if not any(domain_matches(host, d, host_only=only) for d, only in scopes):
-                    scopes.add((host, True))
-            now = time.monotonic()
-            self._passes = [
-                p for p in self._passes if p.proxy != proxy or (p.domain, p.host_only) not in scopes
-            ]
-            self._passes += [Pass(d, only, proxy, identity, engine, now) for d, only in scopes]
+        scopes = {(cookie.domain, cookie.host_only) for cookie in proof}
+        for host in (host_of(landed), host_of(url)):
+            if not any(domain_matches(host, d, host_only=only) for d, only in scopes):
+                scopes.add((host, True))
+        with self._book_lock:
+            with self._lock:
+                self.store(cookies, proxy, identity)
+                now = time.monotonic()
+                earned = [Pass(d, only, proxy, identity, engine, now) for d, only in scopes]
+                others = [
+                    p
+                    for p in self._passes
+                    if p.proxy != proxy or (p.domain, p.host_only) not in scopes
+                ]
+                self._passes = others + earned
             if self._passbook:
                 for site in {site_of(url), site_of(landed)}:
                     theirs = [cookie for cookie in proof if site_of_host(cookie.domain) == site]
@@ -182,9 +188,17 @@ class Session:
 
     def drop_pass(self, refused: Pass, *urls: str) -> None:
         """Forget a pass the site refused, with its cookies; newer and other ones stay."""
+        with self._book_lock:
+            gone = self._forget(refused, urls)
+            if self._passbook:
+                for site in {site_of_host(domain) for domain, _ in gone}:
+                    self._passbook.drop(site, refused.proxy, gone)
+
+    def _forget(self, refused: Pass, urls: tuple[str, ...]) -> set[tuple[str, bool]]:
+        """Take a refused pass out of the memory and return the places it counted for."""
         with self._lock:
             if refused not in self._passes:
-                return
+                return set()
             before = self._passes
             self._passes = [
                 p
@@ -208,10 +222,7 @@ class Session:
                 )
                 if theirs and not kept:
                     del self._cookies[key]
-            gone = {(p.domain, p.host_only) for p in before if p not in self._passes}
-            if self._passbook:
-                for site in {site_of_host(domain) for domain, _ in gone}:
-                    self._passbook.drop(site, refused.proxy, gone)
+            return {(p.domain, p.host_only) for p in before if p not in self._passes}
 
     def mark_browser_only(self, url: str, proxy: str | None) -> None:
         """Remember that only a browser gets through to this host for now."""
