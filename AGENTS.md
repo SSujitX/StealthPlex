@@ -42,8 +42,10 @@ out of the README; they are described in `docs/advanced.md`.
 - `DEFAULT_FALLBACK`: curl_cffi→wreq→seleniumbase→scrapling→camoucat (installed only);
   on Linux without a screen seleniumbase comes first if there is a Brave and headless is not
   True, otherwise camoucat
-- seleniumbase and scrapling start Brave in a window on Linux, and anywhere if Chrome is missing:
-  Cloudflare refuses Chrome, Edge, camoucat and a headless Brave on Linux servers
+- seleniumbase starts Brave in a window on Linux, and anywhere if Chrome is missing: Cloudflare
+  refuses Chrome, Edge, camoucat and a headless Brave on Linux servers
+- scrapling never passed Cloudflare with Brave (it waits until the time limit), so the automatic
+  order has it only on computers with a screen and Chrome
 - Without a screen Brave draws its window into memory (`--ozone-platform=headless`, not
   `--headless`), so no Xvfb is needed; Chrome and camoucat still use Xvfb
 - Never click a Cloudflare check earlier than SeleniumBase does: clicks in the first second
@@ -134,6 +136,12 @@ StealthPlex/                         # repo root
     test_browsers.py            # fake browsers: time limits, nothing left running
     test_provision.py           # offline: setup of Brave from a local server, messages
     test_server.py              # live, public Cloudflare test pages
+    test_updates.py             # offline: the script that looks for newer engines
+  .github/workflows/
+    tests.yml                   # all tests on one Linux and one Windows machine
+    engines.yml                 # daily: newer engines, tested and released as a patch
+    pypi-publish.yml            # release
+  .github/scripts/              # what the workflows run; run-tests.sh runs every test file
 ```
 
 - `import StealthPlex` not `stealthplex` (Windows: never delete `stealthplex` folder — same path as `StealthPlex`)
@@ -167,6 +175,15 @@ StealthPlex/                         # repo root
 - Release notes come from the commit messages, so every subject must make sense to users
 - Stopped after the tag was pushed: run it again from that tag ("Use workflow from") with `current`
 
+## GitHub Actions
+
+- All projects of the owner share the machines: never more than one Linux and one Windows job for
+  tests; put new checks into `run-tests.sh`, not into new jobs
+- `engines.yml` looks for newer engines every day in one short job and tests only when there are
+  some, on Mondays, by hand and on pushes to `feat/**`
+- A failed daily run opens the issue "Engine tests failed", the next good one closes it
+- camoucat is tested offline only: Cloudflare refuses it on servers and it needs 6.5 GB
+
 ## Code style
 
 - One-line docstrings; full `ANN`; max line 100
@@ -182,6 +199,7 @@ uv run tests/test_seleniumbase.py
 uv run tests/test_core.py
 uv run tests/test_detect.py && uv run tests/test_client.py
 uv run tests/test_browsers.py && uv run tests/test_camoucat.py
+uv run tests/test_provision.py && uv run tests/test_updates.py
 uv run tests/test_server.py            # live, public Cloudflare test pages
 uv lock --upgrade
 ```
