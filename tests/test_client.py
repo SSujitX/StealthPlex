@@ -1070,7 +1070,6 @@ def test_new_browser_changes_the_order() -> None:
     provision.ensure_browser.side_effect = lambda *_, **__: there.append("/brave")
     with (
         mock.patch.object(fallback, "without_display", return_value=True),
-        mock.patch.object(fallback, "can_open_window", return_value=True),
         mock.patch.object(fallback, "find_brave", side_effect=lambda: there and there[0]),
         Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), **engines),
     ):

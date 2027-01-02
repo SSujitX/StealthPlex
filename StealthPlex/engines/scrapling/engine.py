@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from StealthPlex.browsers import has_chrome, virtual_display, with_params
+from StealthPlex.browsers import has_chrome, open_window, with_params
 from StealthPlex.cookies import browser_cookies, cookie_matches, cookies_from_browser
 from StealthPlex.engines.base import is_importable
 from StealthPlex.exceptions import EngineUnavailable, FetchError
@@ -13,6 +13,7 @@ from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
 from StealthPlex.processes import run_worker
 from StealthPlex.response import Response
+from StealthPlex.session import cookies_for
 from StealthPlex.types import EngineId, EngineKind
 
 if TYPE_CHECKING:
@@ -148,13 +149,15 @@ class ScraplingEngine:
         seconds = timeout or 60.0
         solve = solve_captcha and solve_cloudflare
         python = self._python_executable or sys.executable
-        with virtual_display() as screen:
-            hidden = headless if headless is not None else not screen.visible
+        with open_window(headless) as window:
+            brave = window.brave
+            cookie_list = cookies_for(cookie_list, identity, brave=bool(brave))
             job: dict[str, Any] = {
                 "url": target,
-                "headless": hidden,
+                "headless": window.hidden,
                 "solve_cloudflare": solve,
-                "real_chrome": has_chrome(),
+                "real_chrome": not brave and has_chrome(),
+                "extra_flags": list(window.args),
                 "timeout_ms": int(seconds * 1000),
                 "cookies": browser_cookies(url, cookies, cookie_list),
                 "proxy": proxy,
@@ -165,7 +168,7 @@ class ScraplingEngine:
                 self._worker_script,
                 job,
                 seconds,
-                env=screen.env,
+                env=window.env | ({"SCRAPLING_EXECUTABLE_PATH": brave} if brave else {}),
                 proxy=proxy,
             )
         if not result.get("ok"):

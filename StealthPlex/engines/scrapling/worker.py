@@ -63,6 +63,7 @@ def _run(job: dict[str, Any]) -> dict[str, Any]:
         "headless": bool(job.get("headless", True)),
         "solve_cloudflare": bool(job.get("solve_cloudflare", True)),
         "real_chrome": bool(job.get("real_chrome", False)),
+        "extra_flags": list(job.get("extra_flags") or ()),
         "timeout": int(job["timeout_ms"]),
         "cookies": list(job.get("cookies") or ()),
     }

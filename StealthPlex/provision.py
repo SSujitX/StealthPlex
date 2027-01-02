@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from StealthPlex.browsers import has_chrome, installed_brave, without_display
+from StealthPlex.browsers import has_chrome, installed_brave
 from StealthPlex.engines.camoucat.engine import parse_version_tuple
 from StealthPlex.exceptions import BrowserUnavailable, FetchError, StealthPlexError
 from StealthPlex.home import stealthplex_home
@@ -85,14 +85,6 @@ _APT_T64_MAP: dict[str, tuple[str, ...]] = {
     "libglib2.0-0t64": ("libglib2.0-0t64", "libglib2.0-0"),
     "libgtk-3-0": ("libgtk-3-0t64", "libgtk-3-0"),
     "libgtk-3-0t64": ("libgtk-3-0t64", "libgtk-3-0"),
-}
-
-_LINUX_XVFB_PACKAGES: dict[str, tuple[str, ...]] = {
-    "apt": ("xvfb",),
-    "dnf": ("xorg-x11-server-Xvfb",),
-    "yum": ("xorg-x11-server-Xvfb",),
-    "pacman": ("xorg-server-xvfb",),
-    "zypper": ("xorg-x11-server-extra", "xorg-x11-server"),
 }
 
 _LINUX_FONT_PACKAGES: dict[str, tuple[str, ...]] = {
@@ -1314,8 +1306,8 @@ def _lib_key(so_name: str) -> str:
     return so_name[: idx + 3] if idx != -1 else so_name
 
 
-def missing_linux_parts(program: str | Path, *, window: bool = True) -> list[str]:
-    """Return distro packages missing on Linux to run program in a window."""
+def missing_linux_parts(program: str | Path) -> list[str]:
+    """Return the packages of this Linux that the browser still needs to start."""
     if not sys.platform.startswith("linux"):
         return []
     pkg_manager = _detect_pkg_manager() or "apt"
@@ -1328,10 +1320,6 @@ def missing_linux_parts(program: str | Path, *, window: bool = True) -> list[str
         """Append package once while preserving discovery order."""
         if pkg and pkg not in parts:
             parts.append(pkg)
-
-    if window and without_display() and shutil.which("Xvfb") is None:
-        xvfb_candidates = _LINUX_XVFB_PACKAGES.get(pkg_manager, ("xvfb",))
-        _add(_pick_package(pkg_manager, xvfb_candidates))
 
     if shutil.which("ldd") is not None:
         with suppress(OSError):
@@ -1446,7 +1434,7 @@ def install_linux_parts(parts: Sequence[str], messages: Messages | None = None) 
 def ensure_browser(messages: Messages | None = None, *, window: bool = True) -> None:
     """Make sure a browser can start; the first call may set one up, later ones cost nothing.
 
-    Without ``window`` a hidden browser is enough, so a server needs no Xvfb.
+    Without ``window`` a hidden browser is enough, and then Chrome is as good as Brave.
     """
     key = (stealthplex_home(), window)
     if _is_checked(key):
@@ -1507,4 +1495,4 @@ def _set_up(msg: Messages, window: bool) -> None:
             msg.say(f"Brave could not be set up, going on with Chrome: {exc}")
             return
     if linux:
-        install_linux_parts(missing_linux_parts(program, window=window), msg)
+        install_linux_parts(missing_linux_parts(program), msg)

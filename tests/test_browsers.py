@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -23,9 +23,9 @@ import StealthPlex.processes as processes
 from StealthPlex.engines.camoucat import CamoucatEngine
 from StealthPlex.engines.camoucat import worker as camoucat_worker
 from StealthPlex.engines.scrapling import ScraplingEngine, response_from_scrapling
+from StealthPlex.engines.scrapling import engine as scrapling_engine
 from StealthPlex.engines.scrapling import worker as scrapling_worker
 from StealthPlex.engines.seleniumbase import SeleniumBaseEngine
-from StealthPlex.engines.seleniumbase import engine as seleniumbase_engine
 from StealthPlex.engines.seleniumbase import worker as seleniumbase_worker
 from StealthPlex.engines.seleniumbase.engine import _proxy_options
 from StealthPlex.exceptions import EngineUnavailable, FetchError
@@ -55,6 +55,8 @@ if mode == "success":
         "display": os.environ.get("DISPLAY"),
         "headless": job["headless"],
         "solve_cloudflare": job["solve_cloudflare"],
+        "real_chrome": job["real_chrome"],
+        "program": os.environ.get("SCRAPLING_EXECUTABLE_PATH"),
         "url": job["url"],
         "cookies": job["cookies"],
         "has_proxy": bool(job.get("proxy")),
@@ -213,6 +215,7 @@ def test_scrapling_worker_success_display_and_identity() -> None:
             with (
                 mock.patch.dict(os.environ, env_patch, clear=False),
                 mock.patch.object(browsers, "without_display", return_value=True),
+                mock.patch.object(browsers, "preferred_browser", return_value=None),
                 mock.patch.object(browsers.shutil, "which", return_value="/usr/bin/Xvfb"),
                 mock.patch.object(browsers.subprocess, "Popen", side_effect=_selective_popen),
                 mock.patch.object(browsers, "_read_display_number", side_effect=_fake_read_display),
@@ -450,40 +453,73 @@ def test_seleniumbase_starts_the_preferred_browser() -> None:
         worker = _write_script(Path(tmp), "fake_seleniumbase.py", _FAKE_PAGE_WORKER)
         engine = SeleniumBaseEngine(worker_script=worker)
         path, switch = "/opt/brave.com/brave/brave", "--proxy-server=https://proxy.test:8443"
-        brave = {"browser_executable_path": path, "no_tt": True}
+        brave = {"browser_executable_path": path}
         quiet = "--disable-component-update"
         for found, proxy, expected in (
             (path, "http://proxy.test:80", {"proxy": "proxy.test:80", "browser_args": [quiet]}),
             (path, "https://proxy.test:8443", {"browser_args": [switch, quiet]}),
-            (None, "http://proxy.test:80", {"proxy": "proxy.test:80"}),
-            (None, "https://proxy.test:8443", {"browser_args": [switch]}),
+            (None, "http://proxy.test:80", {"proxy": "proxy.test:80", "browser_args": [quiet]}),
+            (None, "https://proxy.test:8443", {"browser_args": [switch, quiet]}),
         ):
-            with mock.patch.object(seleniumbase_engine, "preferred_browser", return_value=found):
+            with mock.patch.object(browsers, "preferred_browser", return_value=found):
                 answer = engine.request("GET", "https://www.shop.com/", timeout=5.0, proxy=proxy)
             options = json.loads(answer.text)["options"]
-            assert options == expected | (brave if found else {}), (found, proxy, options)
+            expected |= {"no_tt": True} | (brave if found else {})
+            assert options == expected, (found, proxy, options)
 
 
-def test_browser_choice_knows_if_it_is_hidden() -> None:
-    """The browser is picked for the window it really gets, and hidden without a screen."""
-    with tempfile.TemporaryDirectory() as tmp:
-        worker = _write_script(Path(tmp), "fake_seleniumbase.py", _FAKE_PAGE_WORKER)
-        engine = SeleniumBaseEngine(worker_script=worker)
-        for window, asked, hidden in (
-            (True, None, False), (False, None, True), (True, True, True), (True, False, False)
+def test_window_on_every_kind_of_machine() -> None:
+    """Brave needs no screen; Chrome gets one from Xvfb, or hides when there is none."""
+    path, memory = "/opt/brave", "--ozone-platform=headless"
+    for no_screen, brave, xvfb, headless, expected in (
+        (False, None, False, None, (False, None, False, {})),
+        (False, path, False, True, (True, path, False, {})),
+        (True, path, False, None, (False, path, True, {})),
+        (True, path, True, False, (False, path, True, {})),
+        (True, path, True, True, (True, path, False, {})),
+        (True, None, True, None, (False, None, False, {"DISPLAY": ":5"})),
+        (True, None, False, None, (True, None, False, {})),
+        (True, None, False, False, (False, None, False, {})),
+    ):
+        screen = browsers.Screen(xvfb, {"DISPLAY": ":5"} if xvfb else {})
+        with (
+            mock.patch.object(browsers, "without_display", return_value=no_screen),
+            mock.patch.object(browsers, "preferred_browser", return_value=brave),
+            mock.patch.object(browsers, "virtual_display", lambda s=screen: nullcontext(s)),
+            browsers.open_window(headless) as window,
         ):
-            pick = mock.Mock(return_value=None)
-            with (
-                mock.patch.object(seleniumbase_engine, "preferred_browser", pick),
-                mock.patch.object(
-                    seleniumbase_engine,
-                    "virtual_display",
-                    lambda w=window: nullcontext(browsers.Screen(w, {"DISPLAY": ":5"})),
-                ),
-            ):
-                answer = engine.request("GET", "https://a.test/", timeout=5.0, headless=asked)
-            pick.assert_called_once_with(headless=hidden)
-            assert json.loads(answer.text)["headless"] is hidden, (window, asked)
+            found = (window.hidden, window.brave, memory in window.args, window.env)
+        assert found == expected, (no_screen, brave, xvfb, headless, found)
+
+
+def test_browser_that_starts_late_gets_another_try() -> None:
+    """The very first start of a browser may fail; a broken browser still ends with its error."""
+    import types
+
+    for failures, good in ((0, True), (2, True), (9, False)):
+        starts: list[int] = []
+
+        def chrome(_url: str, failures: int = failures, starts: list[int] = starts, **_: Any) -> str:
+            starts.append(1)
+            if len(starts) <= failures:
+                raise IndexError("list index out of range")
+            return "browser"
+
+        modules = {
+            "seleniumbase": types.SimpleNamespace(sb_cdp=types.SimpleNamespace(Chrome=chrome)),
+            "seleniumbase.undetected.cdp_driver.browser": types.SimpleNamespace(
+                get_registered_instances=set
+            ),
+        }
+        with (
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(seleniumbase_worker.time, "sleep"),
+        ):
+            found = None
+            with suppress(IndexError):
+                found = seleniumbase_worker._start_browser()
+        assert (found == "browser") is good, (failures, found)
+        assert len(starts) == min(failures + 1, seleniumbase_worker._START_TRIES)
 
 
 def test_pass_of_brave_never_goes_to_chrome() -> None:
@@ -500,24 +536,12 @@ def test_pass_of_brave_never_goes_to_chrome() -> None:
             (None, chrome, ["basket", "cf_clearance"]),
             (None, brave, ["basket"]),
         ):
-            with mock.patch.object(seleniumbase_engine, "preferred_browser", return_value=path):
+            with mock.patch.object(browsers, "preferred_browser", return_value=path):
                 answer = engine.request(
                     "GET", "https://a.test/", timeout=5.0, cookie_list=saved, identity=identity
                 )
             sent = sorted(c["name"] for c in json.loads(answer.text)["cookies"])
             assert sent == expected, (path, identity, sent)
-
-
-def test_window_needs_a_screen_or_xvfb() -> None:
-    """A window is possible on a real screen, or on a server that has Xvfb."""
-    for no_screen, programs, expected in (
-        (False, (), True), (True, ("Xvfb",), True), (True, ("xvfb",), False), (True, (), False)
-    ):
-        with (
-            mock.patch.object(browsers, "without_display", return_value=no_screen),
-            mock.patch.object(browsers.shutil, "which", dict.fromkeys(programs, "/bin/x").get),
-        ):
-            assert browsers.can_open_window() is expected, (no_screen, programs)
 
 
 def test_status_names_the_browsers() -> None:
@@ -758,6 +782,52 @@ def test_seleniumbase_wait_for_page_ready_state() -> None:
         start = time.monotonic()
         wait_for_page(sb_stuck_none, start + 0.15, False)
         assert time.monotonic() - start >= 0.12
+
+
+def test_browser_waits_for_checks_of_other_companies() -> None:
+    """A check that runs by itself gets time; a normal page with the same script does not wait."""
+    check = "<html><script>gokuProps = {}; awsWafCookieDomainList = []</script></html>"
+    shop = "<html><script src='/_Incapsula_Resource?x'></script>" + "text " * 5000 + "</html>"
+
+    class _Page:
+        def __init__(self, status: int, sources: list[str]) -> None:
+            self.status, self.sources, self.looks = status, sources, 0
+
+        def evaluate(self, script: str) -> Any:
+            return self.status if "responseStatus" in script else 100.5
+
+        def get_page_source(self) -> str:
+            self.looks += 1
+            return self.sources.pop(0) if len(self.sources) > 1 else self.sources[0]
+
+    wait_for_page = seleniumbase_worker._wait_for_page
+    with mock.patch.object(seleniumbase_worker.time, "sleep"):
+        end = time.monotonic() + 30
+        assert wait_for_page(_Page(202, [check, check, "real"]), end, True) == "real"
+        normal = _Page(200, [shop])
+        assert wait_for_page(normal, end, True) == shop and normal.looks == 1
+        with mock.patch.object(seleniumbase_worker, "_OTHER_CHECKS_TIME", 0.1):
+            began = time.monotonic()
+            assert wait_for_page(_Page(403, [check]), end, True) == check
+            assert time.monotonic() - began < 5
+
+
+def test_scrapling_starts_the_preferred_browser() -> None:
+    """Scrapling opens Brave where Cloudflare refuses Chrome, and the browser there is."""
+    with tempfile.TemporaryDirectory() as tmp:
+        worker = _write_script(Path(tmp), "fake_scrapling.py", _FAKE_SCRAPLING_WORKER)
+        engine = ScraplingEngine(worker_script=worker, python_executable=sys.executable)
+        for brave, chrome, expected in (
+            ("/opt/brave", True, ("/opt/brave", False)),
+            (None, True, (None, True)),
+            (None, False, (None, False)),
+        ):
+            with (
+                mock.patch.object(browsers, "preferred_browser", return_value=brave),
+                mock.patch.object(scrapling_engine, "has_chrome", return_value=chrome),
+            ):
+                seen = json.loads(engine.request("GET", "https://a.test/", timeout=20.0).text)
+            assert (seen["program"], seen["real_chrome"]) == expected, (brave, chrome, seen)
 
 
 def test_camoucat_worker_leading_newline() -> None:

@@ -563,12 +563,11 @@ def test_linux_package_selection_apt_and_dnf_and_root_install() -> None:
                 "ldd": "/usr/bin/ldd", "fc-list": "/usr/bin/fc-list"}
     with (
         mock.patch.object(provision.sys, "platform", "linux"),
-        mock.patch.object(provision, "without_display", return_value=True),
         mock.patch.object(provision.shutil, "which", apt_bins.get),
         mock.patch.object(provision.subprocess, "run", side_effect=_apt_2404_run),
     ):
         parts = provision.missing_linux_parts("/opt/brave/brave")
-    assert parts == ["xvfb", "libnss3", "libasound2t64", "libgbm1", "fonts-liberation"], parts
+    assert parts == ["libnss3", "libasound2t64", "libgbm1", "fonts-liberation"], parts
 
     # Case 2: Debian 12 apt with libasound2 (no t64) and fonts already installed
     def _apt_deb12_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -585,7 +584,6 @@ def test_linux_package_selection_apt_and_dnf_and_root_install() -> None:
 
     with (
         mock.patch.object(provision.sys, "platform", "linux"),
-        mock.patch.object(provision, "without_display", return_value=False),
         mock.patch.object(provision.shutil, "which", apt_bins.get),
         mock.patch.object(provision.subprocess, "run", side_effect=_apt_deb12_run),
     ):
@@ -606,13 +604,11 @@ def test_linux_package_selection_apt_and_dnf_and_root_install() -> None:
     dnf_bins = {"dnf": "/usr/bin/dnf", "ldd": "/usr/bin/ldd", "fc-list": "/usr/bin/fc-list"}
     with (
         mock.patch.object(provision.sys, "platform", "linux"),
-        mock.patch.object(provision, "without_display", return_value=True),
         mock.patch.object(provision.shutil, "which", dnf_bins.get),
         mock.patch.object(provision.subprocess, "run", side_effect=_dnf_run),
     ):
         dnf_parts = provision.missing_linux_parts("/opt/brave/brave")
     assert dnf_parts == [
-        "xorg-x11-server-Xvfb",
         "nss",
         "alsa-lib",
         "mesa-libgbm",
@@ -635,13 +631,13 @@ def test_linux_package_selection_apt_and_dnf_and_root_install() -> None:
         mock.patch.object(provision.os, "geteuid", create=True, return_value=0),
         mock.patch.object(provision.subprocess, "run", side_effect=_record_run),
     ):
-        provision.install_linux_parts(["xvfb", "libasound2t64"], Messages(enabled=False))
+        provision.install_linux_parts(["libgbm1", "libasound2t64"], Messages(enabled=False))
 
     cmds = [c for c, _ in recorded]
     assert cmds[0] == ["apt-get", "update"]
     install_entry = next((c, e) for c, e in recorded if c[:2] == ["apt-get", "install"])
     assert install_entry[0] == [
-        "apt-get", "install", "-y", "--no-install-recommends", "xvfb", "libasound2t64",
+        "apt-get", "install", "-y", "--no-install-recommends", "libgbm1", "libasound2t64",
     ]
     assert install_entry[1] is not None
     assert install_entry[1].get("DEBIAN_FRONTEND") == "noninteractive"
@@ -660,8 +656,8 @@ def test_linux_package_selection_apt_and_dnf_and_root_install() -> None:
         mock.patch.object(provision.os, "geteuid", create=True, return_value=0),
         mock.patch.object(provision.subprocess, "run", side_effect=_record_dnf),
     ):
-        provision.install_linux_parts(["xorg-x11-server-Xvfb", "nss"], Messages(enabled=False))
-    assert dnf_recorded == [["dnf", "install", "-y", "xorg-x11-server-Xvfb", "nss"]]
+        provision.install_linux_parts(["mesa-libgbm", "nss"], Messages(enabled=False))
+    assert dnf_recorded == [["dnf", "install", "-y", "mesa-libgbm", "nss"]]
 
 
 def test_not_root_raises_exact_command_and_never_calls_sudo() -> None:
@@ -671,15 +667,15 @@ def test_not_root_raises_exact_command_and_never_calls_sudo() -> None:
         (
             "apt",
             {"apt-get": "/usr/bin/apt-get"},
-            "sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libnss3",
+            "sudo apt-get update && sudo apt-get install -y --no-install-recommends libgbm1 libnss3",
         ),
         (
             "dnf",
             {"dnf": "/usr/bin/dnf"},
-            "sudo dnf install -y xorg-x11-server-Xvfb nss",
+            "sudo dnf install -y mesa-libgbm nss",
         ),
     ):
-        pkgs = ["xvfb", "libnss3"] if mgr == "apt" else ["xorg-x11-server-Xvfb", "nss"]
+        pkgs = ["libgbm1", "libnss3"] if mgr == "apt" else ["mesa-libgbm", "nss"]
         with (
             mock.patch.object(provision.shutil, "which", bins.get),
             mock.patch.object(provision.os, "geteuid", create=True, return_value=1000),
@@ -719,13 +715,13 @@ def test_no_download_alpine_unknown_cpu_and_chrome_fallback() -> None:
             mock.patch.dict(os.environ, {"STEALTHPLEX_NO_DOWNLOAD": "1"}, clear=False),
             mock.patch.object(provision.sys, "platform", "linux"),
             mock.patch.object(provision, "installed_brave", return_value="/opt/brave/brave"),
-            mock.patch.object(provision, "missing_linux_parts", return_value=["xvfb"]),
+            mock.patch.object(provision, "missing_linux_parts", return_value=["libgbm1"]),
             mock.patch.object(provision.subprocess, "run") as command,
         ):
             try:
                 provision.ensure_browser(Messages(enabled=False))
             except BrowserUnavailable as exc:
-                assert "xvfb" in str(exc), str(exc)
+                assert "libgbm1" in str(exc), str(exc)
             else:
                 raise AssertionError("missing packages must be named")
             assert command.call_count == 0
@@ -869,18 +865,6 @@ def test_cancelled_task_stops_the_download() -> None:
     finally:
         STOP.reset(token)
         srv.stop()
-
-
-def test_hidden_browser_needs_no_screen() -> None:
-    """Xvfb is asked for only when the browser opens a window."""
-    with (
-        mock.patch.object(provision.sys, "platform", "linux"),
-        mock.patch.object(provision, "without_display", return_value=True),
-        mock.patch.object(provision.shutil, "which", return_value=None),
-        mock.patch.object(provision, "_has_any_linux_fonts", return_value=True),
-    ):
-        assert provision.missing_linux_parts("/opt/brave") == ["xvfb"]
-        assert provision.missing_linux_parts("/opt/brave", window=False) == []
 
 
 def test_messages_non_tty_tty_cp1252_none_and_threads() -> None:
@@ -1103,7 +1087,6 @@ def main() -> None:
     test_failed_setup_is_not_tried_again_at_once()
     test_parallel_requests_share_one_setup()
     test_cancelled_task_stops_the_download()
-    test_hidden_browser_needs_no_screen()
     test_messages_non_tty_tty_cp1252_none_and_threads()
     test_running_old_copy_is_preserved_during_cleanup()
     print("Provision and progress tests passed.")

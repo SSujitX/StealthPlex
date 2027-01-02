@@ -13,6 +13,20 @@ RESULT_PREFIX = "STEALTHPLEX_RESULT "
 # Starting the browser counts as time of the job.
 _STARTED = time.monotonic()
 _CHALLENGE = "_cf_chl_opt"
+# Checks of other companies; their scripts load the real page once they are satisfied.
+_OTHER_CHECKS = (
+    "awswafcookiedomainlist",
+    "captcha-delivery.com",
+    "_incapsula_resource",
+    "sec-if-cpt-container",
+    "/ips.js",
+    "kpsdk",
+    "px-captcha",
+)
+_OTHER_CHECKS_TIME = 12.0
+_SMALL_PAGE = 15_000
+_LOOK_AGAIN = 0.15
+_START_TRIES = 4
 _BRANDS_JS = "JSON.stringify(navigator.userAgentData || null)"
 _STATUS_JS = (
     "(performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0"
@@ -24,8 +38,20 @@ _DOCUMENT_JS = "document.readyState === 'loading' ? 0 : performance.timeOrigin"
 def _start_browser(**options: Any) -> Any:
     """Open the browser in direct CDP mode."""
     from seleniumbase import sb_cdp
+    from seleniumbase.undetected.cdp_driver.browser import get_registered_instances
 
-    return sb_cdp.Chrome("about:blank", **options)
+    for tries_left in reversed(range(_START_TRIES)):
+        try:
+            return sb_cdp.Chrome("about:blank", **options)
+        except (IndexError, StopIteration, RuntimeError):
+            # A browser that runs for the first time may not have its page yet.
+            if not tries_left:
+                raise
+            for browser in list(get_registered_instances()):
+                with suppress(Exception):
+                    browser.stop()
+            time.sleep(1.5)
+    return None
 
 
 def _refuse_downloads(sb: Any) -> None:
@@ -47,9 +73,19 @@ def _set_cookies(sb: Any, cookies: list[dict[str, Any]]) -> None:
     sb.loop.run_until_complete(sb.page.send(network.set_cookies(params)))
 
 
+def _is_other_check(sb: Any, source: str) -> bool:
+    """True while the page is a check of another company, not a page that names one."""
+    low = source[:200_000].lower()
+    if not any(part in low for part in _OTHER_CHECKS):
+        return False
+    status = int(sb.evaluate(_STATUS_JS) or 0)
+    return status == 202 or status >= 400 or len(source) <= _SMALL_PAGE
+
+
 def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
     """Return the page source once the challenge is gone or time is up."""
     next_click = time.monotonic() + 2.0
+    others_end = min(deadline, time.monotonic() + _OTHER_CHECKS_TIME)
     source = ""
     while True:
         with suppress(Exception):
@@ -58,14 +94,15 @@ def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
             # A passed check loads the next page, maybe just while its source is read.
             whole = isinstance(opened, (int, float)) and opened > 0
             if whole and _CHALLENGE not in source and sb.evaluate(_DOCUMENT_JS) == opened:
-                return source
+                if time.monotonic() >= others_end or not _is_other_check(sb, source):
+                    return source
         if time.monotonic() >= deadline:
             return source
-        if solve and time.monotonic() >= next_click:
+        if solve and _CHALLENGE in source and time.monotonic() >= next_click:
             with suppress(Exception):
                 sb.solve_captcha()
             next_click = time.monotonic() + 4.0
-        time.sleep(0.4)
+        time.sleep(_LOOK_AGAIN)
 
 
 def _client_hints(sb: Any) -> dict[str, str]:

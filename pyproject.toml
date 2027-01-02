@@ -1,7 +1,7 @@
 [project]
 name = "StealthPlex"
 version = "0.0.6"
-description = "Multi-engine stealth fetch layer for Python scraping—anti-bot bypass from TLS fingerprinting to CDP browsers, with optional auto-escalation."
+description = "Ask for a page and get it, also behind Cloudflare and other bot checks. Sync and async, sets itself up."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

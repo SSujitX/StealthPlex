@@ -18,6 +18,17 @@ from urllib.parse import urlencode, urlsplit
 MOST_BROWSERS = max(1, min(3, (os.cpu_count() or 2) // 2))
 BROWSER_SLOTS = threading.BoundedSemaphore(MOST_BROWSERS)
 
+# Without this, a fresh Brave downloads 30 to 90 MB for itself at each start, and Chrome some
+# as well, also through a proxy.
+_QUIET_ARGS = ("--disable-component-update",)
+# Brave opens a normal window in memory with these, so a server needs no screen and no Xvfb.
+_IN_MEMORY_ARGS = (
+    "--ozone-platform=headless",
+    "--ozone-override-screen-size=1920,1080",
+    "--use-angle=swiftshader-webgl",
+    "--enable-unsafe-swiftshader",
+)
+
 _DISPLAY_TIMEOUT = 10.0
 _STOP_TIMEOUT = 5.0
 
@@ -43,14 +54,19 @@ class Screen:
     env: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class Window:
+    """How a browser starts on this machine; brave is None when it is Chrome."""
+
+    hidden: bool
+    brave: str | None
+    args: tuple[str, ...] = _QUIET_ARGS
+    env: dict[str, str] = field(default_factory=dict)
+
+
 def without_display() -> bool:
     """True on a Linux machine that has no screen, such as a server."""
     return sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
-
-
-def can_open_window() -> bool:
-    """True if a browser window is possible, on a real screen or on one from Xvfb."""
-    return not without_display() or shutil.which("Xvfb") is not None
 
 
 def has_chrome() -> bool:
@@ -162,6 +178,19 @@ def virtual_display() -> Iterator[Screen]:
         yield Screen(bool(number), {"DISPLAY": f":{number}"} if number else {})
     finally:
         _stop_process(process)
+
+
+@contextmanager
+def open_window(headless: bool | None) -> Iterator[Window]:
+    """Pick Brave or Chrome and give it what it needs to open a window on this machine."""
+    brave = preferred_browser(headless=bool(headless))
+    if headless or not without_display():
+        yield Window(bool(headless), brave)
+    elif brave:
+        yield Window(False, brave, (*_QUIET_ARGS, *_IN_MEMORY_ARGS))
+    else:
+        with virtual_display() as screen:
+            yield Window(headless is None and not screen.visible, None, env=screen.env)
 
 
 def with_params(url: str, params: dict[str, Any] | None) -> str:

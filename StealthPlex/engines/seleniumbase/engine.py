@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from StealthPlex.browsers import preferred_browser, virtual_display, with_params
+from StealthPlex.browsers import open_window, with_params
 from StealthPlex.cookies import browser_cookies, cookie_matches, cookies_from_browser
 from StealthPlex.engines.base import is_importable
 from StealthPlex.exceptions import FetchError
@@ -13,12 +13,10 @@ from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
 from StealthPlex.processes import STOP_TIME, run_worker
 from StealthPlex.response import Response
-from StealthPlex.session import EXIT_COOKIES
+from StealthPlex.session import cookies_for
 from StealthPlex.types import EngineId, EngineKind
 
 _WORKER_SCRIPT = Path(__file__).with_name("worker.py")
-# Without this, each start of Brave downloads 30 to 90 MB for itself, also through a proxy.
-_BRAVE_ARGS = ["--disable-component-update"]
 _BAD_CRED_CHARS = frozenset(':@\"\\\r\n')
 
 
@@ -117,24 +115,19 @@ class SeleniumBaseEngine:
         target = with_params(url, params)
         seconds = timeout or 60.0
         options = _proxy_options(proxy) if proxy is not None else {}
-        with virtual_display() as screen:
-            hidden = headless if headless is not None else not screen.visible
-            brave = preferred_browser(headless=hidden)
-            if brave:
-                options |= {
-                    "browser_executable_path": brave,
-                    "browser_args": [*options.get("browser_args", ()), *_BRAVE_ARGS],
-                    "no_tt": True,
-                }
-            if identity and identity.is_brave != bool(brave):
-                # A pass counts only for the browser that earned it.
-                cookie_list = tuple(c for c in cookie_list if c.name.lower() not in EXIT_COOKIES)
+        with open_window(headless) as window:
+            options["browser_args"] = [*options.get("browser_args", ()), *window.args]
+            # Without this, SeleniumBase adds --test-type when there is a proxy.
+            options["no_tt"] = True
+            if window.brave:
+                options["browser_executable_path"] = window.brave
+            cookie_list = cookies_for(cookie_list, identity, brave=bool(window.brave))
             job = {
                 "url": target,
                 "options": options,
                 "cookies": browser_cookies(url, cookies, cookie_list),
                 "timeout": seconds,
-                "headless": hidden,
+                "headless": window.hidden,
                 "solve": solve_captcha and solve_cloudflare,
             }
             result = run_worker(
@@ -143,7 +136,7 @@ class SeleniumBaseEngine:
                 self._worker_script,
                 job,
                 seconds + self._stop_time,
-                env=screen.env,
+                env=window.env,
                 proxy=proxy,
             )
         if not result.get("ok"):

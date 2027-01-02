@@ -16,6 +16,16 @@ PASS_COOKIES = frozenset(
 EXIT_COOKIES = PASS_COOKIES | {"__cf_bm"}
 _BROWSER_ONLY_SECONDS = 1800.0
 
+
+def cookies_for(
+    cookies: tuple[Cookie, ...], identity: Identity | None, *, brave: bool
+) -> tuple[Cookie, ...]:
+    """Leave out the passes when the browser that starts is not the one that earned them."""
+    if identity is None or identity.is_brave == brave:
+        return cookies
+    return tuple(c for c in cookies if c.name.lower() not in EXIT_COOKIES)
+
+
 # proxy and browser (both None for normal cookies), domain, path, name
 _Key = tuple[str | None, tuple[str, ...] | None, str, str, str]
 
