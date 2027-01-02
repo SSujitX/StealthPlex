@@ -64,7 +64,9 @@ _AKAMAI_REF_RE = re.compile(
 _AKAMAI_CHECK_RE = re.compile(r"""<\w+[^>]*\bid=["']sec-if-cpt-container["']""")
 _IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource([^>]*)")
 _KASADA_SCRIPT_RE = re.compile(r"<script[^>]*/ips\.js\b")
-_GOOGLE_RE = re.compile(r"https?://[\w.-]*\bgoogle(?:\.[a-z]{2,3}){1,2}/(sorry/|search\b)")
+_GOOGLE_RE = re.compile(r"https?://(?:[\w-]+\.)*google(?:\.[a-z]{2,3}){1,2}/(sorry/|search\b)")
+# The link for those whose browser did not run Google's script; a page of results has none.
+_GOOGLE_RETRY = "emsg=SG_REL"
 
 # What scripts get instead of data: (vendor, kind, texts that are all in the small JSON).
 _JSON_CHECKS: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
@@ -121,7 +123,7 @@ def detect_block(response: Response) -> Block | None:
 
     scan = form in ("html", "text", "missing")
     fast = bool(headers) and response.engine not in BROWSER_ENGINES
-    if status < 400 and (not scan or (fast and _length(response) > _SMALL_PAGE)):
+    if status < 400 and not scan:
         return None
     raw = _body_prefix(response) if scan or form == "json" else ""
     low = raw.lower()
@@ -131,7 +133,7 @@ def detect_block(response: Response) -> Block | None:
         if code is not None:
             return _cf_code_block(code, retry_after)
 
-    if form == "json" and status >= 400 and len(raw) <= _SMALL_PAGE:
+    if status >= 400 and len(raw) <= _SMALL_PAGE and raw.lstrip().startswith("{"):
         for vendor, kind, parts in _JSON_CHECKS:
             if all(part in low for part in parts):
                 return Block(vendor, kind, retry_after=retry_after)
@@ -144,8 +146,10 @@ def detect_block(response: Response) -> Block | None:
         return None
 
     if status < 400 and fast:
-        # Some checks come with a success status, as a tiny page.
-        return _imperva_frame(low, retry_after) or _script_check(low, status, retry_after)
+        # Some checks come with a success status, most of them as a tiny page.
+        small = len(raw) <= _SMALL_PAGE
+        frame = _imperva_frame(low, retry_after) if small else None
+        return frame or _script_check(low, status, retry_after)
     if scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
         block = _cloudflare_body_block(low, status, headers, retry_after)
         if block is None:
@@ -183,11 +187,6 @@ def _content_form(content_type: str) -> str:
     if media == "application/json" or media.endswith("+json"):
         return "json"
     return "other"
-
-
-def _length(response: Response) -> int:
-    """Return about how long the body is."""
-    return len(response.text or response.content)
 
 
 def _body_prefix(response: Response) -> str:
@@ -251,7 +250,8 @@ def _google_block(response: Response, retry_after: float | None) -> Block | None
         return None
     if place.group(1) == "sorry/":
         return Block("google", "captcha", retry_after=retry_after)
-    if "/httpservice/retry/enablejs" in response.text and "<h3" not in response.text:
+    script_only = "/httpservice/retry/enablejs" in response.text and _GOOGLE_RETRY in response.text
+    if script_only and "<h3" not in response.text:
         return Block("google", "challenge", retry_after=retry_after)
     return None
 
@@ -353,7 +353,8 @@ def _script_check(low: str, status: int, retry_after: float | None) -> Block | N
         return Block("aws_waf", "challenge", retry_after=retry_after)
     if alone and "awswafcaptcha" in low and "captcha-container" in low:
         return Block("aws_waf", "captcha", retry_after=retry_after)
-    if _AKAMAI_CHECK_RE.search(low) or "/_sec/verify?provider=interstitial" in low:
+    container = "sec-if-cpt-container" in low and _AKAMAI_CHECK_RE.search(low)
+    if container or "/_sec/verify?provider=interstitial" in low:
         return Block("akamai", "challenge", retry_after=retry_after)
     if "pardon our interruption" in (_title_text(low) or ""):
         return Block("imperva", "challenge", retry_after=retry_after)
