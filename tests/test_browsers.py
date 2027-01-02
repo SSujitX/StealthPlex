@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -122,7 +123,7 @@ result = {
     "status": 200,
     "url": final_url,
     "headers": {"content-type": "text/html"},
-    "html": json.dumps({"solve": job["solve"], "options": job.get("options")}),
+    "html": json.dumps(job),
     "cookies": [
         {"name": "wide", "value": "1", "domain": ".shop.com", "path": "/", "secure": True},
         {"name": "exact", "value": "2", "domain": "www.shop.com", "path": "/cart"},
@@ -461,6 +462,60 @@ def test_seleniumbase_starts_the_preferred_browser() -> None:
                 answer = engine.request("GET", "https://www.shop.com/", timeout=5.0, proxy=proxy)
             options = json.loads(answer.text)["options"]
             assert options == expected | (brave if found else {}), (found, proxy, options)
+
+
+def test_browser_choice_knows_if_it_is_hidden() -> None:
+    """The browser is picked for the window it really gets, and hidden without a screen."""
+    with tempfile.TemporaryDirectory() as tmp:
+        worker = _write_script(Path(tmp), "fake_seleniumbase.py", _FAKE_PAGE_WORKER)
+        engine = SeleniumBaseEngine(worker_script=worker)
+        for window, asked, hidden in (
+            (True, None, False), (False, None, True), (True, True, True), (True, False, False)
+        ):
+            pick = mock.Mock(return_value=None)
+            with (
+                mock.patch.object(seleniumbase_engine, "preferred_browser", pick),
+                mock.patch.object(
+                    seleniumbase_engine, "virtual_display", lambda w=window: nullcontext(w)
+                ),
+            ):
+                answer = engine.request("GET", "https://a.test/", timeout=5.0, headless=asked)
+            pick.assert_called_once_with(headless=hidden)
+            assert json.loads(answer.text)["headless"] is hidden, (window, asked)
+
+
+def test_pass_of_brave_never_goes_to_chrome() -> None:
+    """The engine starts Brave or Chrome, and only the one that earned a pass gets it."""
+    brave = Identity("Mozilla/5.0 Chrome/159.0.0.0", {"sec-ch-ua": '"Brave";v="159"'})
+    chrome = Identity("Mozilla/5.0 Chrome/159.0.0.0", {"sec-ch-ua": '"Google Chrome";v="159"'})
+    saved = tuple(Cookie(name, "1", "a.test") for name in ("cf_clearance", "basket"))
+    with tempfile.TemporaryDirectory() as tmp:
+        worker = _write_script(Path(tmp), "fake_seleniumbase.py", _FAKE_PAGE_WORKER)
+        engine = SeleniumBaseEngine(worker_script=worker)
+        for path, identity, expected in (
+            ("/opt/brave.com/brave/brave", brave, ["basket", "cf_clearance"]),
+            ("/opt/brave.com/brave/brave", chrome, ["basket"]),
+            (None, chrome, ["basket", "cf_clearance"]),
+            (None, brave, ["basket"]),
+        ):
+            with mock.patch.object(seleniumbase_engine, "preferred_browser", return_value=path):
+                answer = engine.request(
+                    "GET", "https://a.test/", timeout=5.0, cookie_list=saved, identity=identity
+                )
+            sent = sorted(c["name"] for c in json.loads(answer.text)["cookies"])
+            assert sent == expected, (path, identity, sent)
+
+
+def test_window_needs_a_screen_or_xvfb() -> None:
+    """A window is possible on a real screen, or on a server that has Xvfb."""
+    for no_screen, programs, expected in (
+        (False, (), True), (True, ("Xvfb",), True), (True, ("xvfb",), False), (True, (), False)
+    ):
+        with (
+            mock.patch.object(browsers, "without_display", return_value=no_screen),
+            mock.patch.object(browsers.shutil, "which", dict.fromkeys(programs, "/bin/x").get),
+        ):
+            assert browsers.can_open_window() is expected, (no_screen, programs)
 
 
 def test_status_names_the_browsers() -> None:

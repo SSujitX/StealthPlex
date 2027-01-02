@@ -18,6 +18,8 @@ BROWSER_LOCK = threading.Lock()
 _DISPLAY_TIMEOUT = 10.0
 _STOP_TIMEOUT = 5.0
 _OWN_DISPLAY: str | None = None
+# Other threads must never see only one of DISPLAY and _OWN_DISPLAY changed.
+_DISPLAY_LOCK = threading.Lock()
 
 _CHROME_PATHS = (
     "/opt/google/chrome/chrome",
@@ -37,8 +39,9 @@ def without_display() -> bool:
     """True on a Linux machine that has no screen, such as a server."""
     if not sys.platform.startswith("linux"):
         return False
-    display = os.environ.get("DISPLAY")
-    return not display or display == _OWN_DISPLAY
+    with _DISPLAY_LOCK:
+        display = os.environ.get("DISPLAY")
+        return not display or display == _OWN_DISPLAY
 
 
 def can_open_window() -> bool:
@@ -149,19 +152,21 @@ def virtual_display() -> Iterator[bool]:
         number = _read_display_number(read_end, _DISPLAY_TIMEOUT)
         if number:
             display = f":{number}"
-            _OWN_DISPLAY = display
-            os.environ["DISPLAY"] = display
+            with _DISPLAY_LOCK:
+                _OWN_DISPLAY = display
+                os.environ["DISPLAY"] = display
             changed = True
         else:
             _stop_process(process)
         yield bool(number)
     finally:
         if changed:
-            if previous_display is None:
-                os.environ.pop("DISPLAY", None)
-            else:
-                os.environ["DISPLAY"] = previous_display
-            _OWN_DISPLAY = previous_own
+            with _DISPLAY_LOCK:
+                if previous_display is None:
+                    os.environ.pop("DISPLAY", None)
+                else:
+                    os.environ["DISPLAY"] = previous_display
+                _OWN_DISPLAY = previous_own
         _stop_process(process)
 
 

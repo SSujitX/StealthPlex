@@ -459,6 +459,7 @@ class FallbackClient:
                 job.url,
                 cookies=job.cookies,
                 cookie_list=known,
+                identity=identity,
                 proxy=job.proxy,
                 timeout=seconds,
                 **job.browser_options,

@@ -13,6 +13,7 @@ from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
 from StealthPlex.processes import STOP_TIME, run_worker
 from StealthPlex.response import Response
+from StealthPlex.session import EXIT_COOKIES
 from StealthPlex.types import EngineId, EngineKind
 
 _WORKER_SCRIPT = Path(__file__).with_name("worker.py")
@@ -125,6 +126,9 @@ class SeleniumBaseEngine:
                     "browser_args": [*options.get("browser_args", ()), *_BRAVE_ARGS],
                     "no_tt": True,
                 }
+            if identity and identity.is_brave != bool(brave):
+                # A pass counts only for the browser that earned it.
+                cookie_list = tuple(c for c in cookie_list if c.name.lower() not in EXIT_COOKIES)
             job = {
                 "url": target,
                 "options": options,

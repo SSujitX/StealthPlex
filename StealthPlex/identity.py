@@ -29,6 +29,11 @@ class Identity:
         return (self.user_agent, *(f"{k}: {v}" for k, v in sorted(self.headers.items())))
 
     @property
+    def is_brave(self) -> bool:
+        """True if the client hints name Brave."""
+        return '"Brave"' in self.headers.get("sec-ch-ua", "")
+
+    @property
     def family(self) -> str:
         """Return "firefox" or "chrome", used to pick the matching TLS profile."""
         return "firefox" if "firefox/" in self.user_agent.lower() else "chrome"

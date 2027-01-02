@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest import mock
@@ -549,8 +550,12 @@ def test_browsers_with_one_user_agent() -> None:
     session.remember_pass(SITE, brave, None, cookies=[CLEARANCE])
     assert session.all_cookies(None, brave) == (CLEARANCE,)
     assert not session.all_cookies(None, CHROME)
+    refused = session.pass_for(SITE, None)
+    wide = replace(refused, identity=CHROME, earned=refused.earned - 1)
+    session._passes.append(wide)
     session.store([CLEARANCE], None, CHROME)
-    session.drop_pass(session.pass_for(SITE, None), SITE)
+    session.drop_pass(refused, SITE)
+    assert session._passes == [wide], "the pass of Chrome stays"
     assert not session.all_cookies(None, brave)
     assert session.all_cookies(None, CHROME) == (CLEARANCE,)
 
@@ -622,6 +627,7 @@ def test_pass_goes_only_to_its_browser() -> None:
         broken["now"] = True
         assert fetch.get(SITE).text == "<html>browser page</html>"
     assert [c.name for c in one.calls[0][2]["cookie_list"]] == ["cf_clearance"]
+    assert one.calls[0][2]["identity"] == CHROME and two.calls[0][2]["identity"] is None
     assert not two.calls[0][2]["cookie_list"], two.calls[0][2]["cookie_list"]
 
 
