@@ -5,6 +5,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
+from StealthPlex.chrome import as_chrome
 from StealthPlex.cookies import cookie_jar, cookies_of_answer, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
@@ -93,12 +94,15 @@ def _arguments(
     if identity is not None:
         # curl_cffi takes the plain name of a browser for its newest version.
         kwargs.setdefault("impersonate", identity.family)
+        headers = merge_identity(headers, identity)
+    elif "impersonate" not in kwargs:
+        headers = as_chrome(headers)
     if proxy is not None:
         kwargs["proxy"] = proxy
     return {
         "method": method.upper(),
         "url": url,
-        "headers": merge_identity(headers, identity),
+        "headers": headers,
         "cookies": cookie_jar(url, cookies, cookie_list),
         "params": params,
         "data": data,

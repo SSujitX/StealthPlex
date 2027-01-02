@@ -8,6 +8,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from StealthPlex.browsers import with_params
+from StealthPlex.chrome import as_chrome
 from StealthPlex.cookies import cookies_of_answer, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
@@ -133,9 +134,11 @@ def _call(
 
     rule = Redirects.custom(next_hop) if follow else Redirects.none()
     req_kwargs.setdefault("redirect", rule)
-    headers = merge_identity(headers, identity)
     if identity is not None:
         req_kwargs.setdefault("emulation", _latest_wreq_emulation(identity.family))
+        headers = merge_identity(headers, identity)
+    elif "emulation" not in req_kwargs:
+        headers = as_chrome(headers)
     if headers is not None:
         # wreq cannot take away a header of its browser profile.
         req_kwargs["headers"] = {k: v for k, v in headers.items() if v is not None}

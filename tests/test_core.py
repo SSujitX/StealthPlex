@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from unittest import mock
 
+import StealthPlex.chrome as chrome
 import StealthPlex.factory as factory
 import StealthPlex.fallback as fallback
 from StealthPlex import AsyncFetch, Fetch
@@ -110,6 +111,24 @@ def test_no_engine_can_lift_an_ip_ban() -> None:
     """An IP ban or a rate limit does not start more engines."""
     assert not should_escalate(_response(status_code=403, text="error code: 1006"))
     assert not should_escalate(_response(status_code=429))
+
+
+def test_quick_requests_name_todays_chrome() -> None:
+    """The names are mixed as Chromium mixes them; both were read from real browsers."""
+    assert chrome.brands(154) == (
+        '"Chromium";v="154", "Google Chrome";v="154", "Not A(Brand";v="99"'
+    )
+    assert chrome.brands(159) == (
+        '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"'
+    )
+    assert "image/jxl,image/avif" in chrome.page_accept(159)
+    assert "image/jxl" not in chrome.page_accept(155)
+    sent = chrome.as_chrome({"accept": "application/json", "Sec-Fetch-User": None})
+    assert f"Chrome/{chrome.CHROME_VERSION}.0.0.0" in sent["User-Agent"]
+    assert sent["accept"] == "application/json" and "Accept" not in sent
+    assert sent["Sec-Fetch-User"] is None
+    for own in ({"user-agent": "me"}, {"Sec-CH-UA": '"Me";v="1"'}):
+        assert chrome.as_chrome(own) == own, "the caller is somebody else"
 
 
 def test_browser_order_on_a_server() -> None:
