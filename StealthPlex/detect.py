@@ -66,6 +66,14 @@ _IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource([^>]*)")
 _KASADA_SCRIPT_RE = re.compile(r"<script[^>]*/ips\.js\b")
 _GOOGLE_RE = re.compile(r"https?://[\w.-]*\bgoogle(?:\.[a-z]{2,3}){1,2}/(sorry/|search\b)")
 
+# What scripts get instead of data: (vendor, kind, texts that are all in the small JSON).
+_JSON_CHECKS: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
+    ("datadome", "captcha", ('"url"', "captcha-delivery.com/")),
+    ("akamai", "challenge", ('"sec-cp-challenge"', "true")),
+    ("akamai", "challenge", ('"cpr_chlge"', "true")),
+    ("perimeterx", "captcha", ('"appid"', '"px', '"blockscript"')),
+)
+
 # (vendor, kind, texts of which one is enough)
 _SUBSTRING_RULES: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
     ("imperva", "denied", ("incapsula incident id",)),
@@ -106,6 +114,11 @@ def detect_block(response: Response) -> Block | None:
         code = _cf_json_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
+
+    if form == "json" and status >= 400 and len(raw) <= _SMALL_PAGE:
+        for vendor, kind, parts in _JSON_CHECKS:
+            if all(part in low for part in parts):
+                return Block(vendor, kind, retry_after=retry_after)
 
     if status == 530:
         if scan:

@@ -260,6 +260,23 @@ def test_datadome() -> None:
     ) is None
 
 
+def test_checks_sent_to_scripts() -> None:
+    """A call to an API gets the check as a small JSON; an error of the API itself is no check."""
+    kind = "application/json"
+    frame = '{"url":"https://geo.captcha-delivery.com/captcha/?initialCid=A&t=fe"}'
+    _expect(_response(status=403, body=frame, content_type=kind), "datadome", "captcha")
+    crypto = '{"sec-cp-challenge": "true","provider":"crypto","branding_url_content":"/_sec/cp"}'
+    _expect(_response(status=428, body=crypto, content_type=kind), "akamai", "challenge")
+    _expect(
+        _response(status=429, body='{"cpr_chlge":"true"}', content_type=kind), "akamai", "challenge"
+    )
+    press = '{"appId":"PXu6b0qd2S","vid":"","blockScript":"/u6b0qd2S/captcha/captcha.js?a=c"}'
+    _expect(_response(status=403, body=press, content_type=kind), "perimeterx", "captcha")
+    for own in ('{"error":"forbidden"}', '{"url":"https://shop.test/login"}', '{"appId":"A"}'):
+        assert detect_block(_response(status=403, body=own, content_type=kind)) is None, own
+    assert detect_block(_response(body=frame, content_type=kind)) is None
+
+
 def test_akamai() -> None:
     """Akamai denies with Access Denied plus Reference # or edgesuite."""
     ref_body = (
