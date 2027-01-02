@@ -63,6 +63,7 @@ _AKAMAI_REF_RE = re.compile(
 )
 _IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource")
 _KASADA_SCRIPT_RE = re.compile(r"<script[^>]*/ips\.js\b")
+_GOOGLE_RE = re.compile(r"https?://[\w.-]*\bgoogle(?:\.[a-z]{2,3}){1,2}/(sorry/|search\b)")
 
 # (vendor, kind, texts of which one is enough)
 _SUBSTRING_RULES: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
@@ -89,6 +90,9 @@ def detect_block(response: Response) -> Block | None:
 
     if 520 <= status <= 526:
         return None
+    google = _google_block(response, retry_after)
+    if google is not None:
+        return google
 
     scan = form in ("html", "text", "missing")
     fast = bool(headers) and response.engine not in BROWSER_ENGINES
@@ -210,6 +214,18 @@ def _kasada_header_block(
     return Block("kasada", "challenge", retry_after=retry_after)
 
 
+def _google_block(response: Response, retry_after: float | None) -> Block | None:
+    """Detect Google's captcha, and the page it sends instead of results to run its script."""
+    place = _GOOGLE_RE.match(response.url.lower())
+    if place is None:
+        return None
+    if place.group(1) == "sorry/":
+        return Block("google", "captcha", retry_after=retry_after)
+    if "/httpservice/retry/enablejs" in response.text and "<h3" not in response.text:
+        return Block("google", "challenge", retry_after=retry_after)
+    return None
+
+
 def _cf_code_block(code: str, retry_after: float | None) -> Block:
     """Build the Cloudflare block for a known 10xx error code."""
     return Block("cloudflare", _CF_CODE_KINDS[code], code=code, retry_after=retry_after)
@@ -300,13 +316,15 @@ def _cf_code_allowed(low: str, status: int, headers: dict[str, str]) -> bool:
 
 
 def _script_check(low: str, retry_after: float | None) -> Block | None:
-    """Detect the pages of AWS, Akamai and Kasada that hold nothing but their script."""
+    """Detect the pages of AWS, Akamai, Imperva and Kasada that only run their script."""
     if "awswafintegration" in low and "challenge-container" in low:
         return Block("aws_waf", "challenge", retry_after=retry_after)
     if "awswafcaptcha" in low and "captcha-container" in low:
         return Block("aws_waf", "captcha", retry_after=retry_after)
     if 'id="sec-if-cpt-container"' in low or "/_sec/verify?provider=interstitial" in low:
         return Block("akamai", "challenge", retry_after=retry_after)
+    if "pardon our interruption" in (_title_text(low) or ""):
+        return Block("imperva", "challenge", retry_after=retry_after)
     if "kpsdk" in low and _KASADA_SCRIPT_RE.search(low) and not _visible_text(low):
         return Block("kasada", "challenge", retry_after=retry_after)
     return None

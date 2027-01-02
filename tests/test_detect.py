@@ -579,6 +579,44 @@ def test_small_imperva_challenge() -> None:
     _expect(_response(body=body, content_type="text/html"), "imperva", "challenge")
 
 
+def test_imperva_interruption_page() -> None:
+    """Imperva's newest check comes with status 200 and a text for visitors without scripts."""
+    check = (
+        "<html><head><noscript>\n<title>Pardon Our Interruption</title></noscript>"
+        "<script>window.reeseSkipExpirationCheck = true;</script></head>"
+        "<body><h1>Pardon Our Interruption</h1><p>made us think you were a bot</p></body></html>"
+    )
+    for status in (200, 403):
+        _expect(
+            _response(status=status, body=check, content_type="text/html"), "imperva", "challenge"
+        )
+    _expect(_response(body=check), "imperva", "challenge")
+    article = "<title>How to fix it</title><h1>What does Pardon Our Interruption mean?</h1>"
+    assert detect_block(_response(body=article, content_type="text/html")) is None
+
+
+def test_google() -> None:
+    """Google's captcha and its page that only runs a script are no search results."""
+    script = '<noscript><meta content="0;url=/httpservice/retry/enablejs?sei=1"></noscript>'
+    empty = f"<title>Google Search</title>{script}<script>{'x;' * 40_000}</script>"
+    results = f"<title>lamp - Google Search</title>{script}<h3 class=a>A lamp</h3>"
+    for url, status, body, kind in (
+        ("https://www.google.com/search?q=lamp", 200, empty, "challenge"),
+        ("https://www.google.co.uk/search?q=lamp", 200, empty, "challenge"),
+        ("https://www.google.com/search?q=lamp", 200, results, None),
+        ("https://www.google.com/sorry/index?continue=a", 429, "<html>robot</html>", "captcha"),
+        ("https://www.google.com/maps", 200, empty, None),
+        ("https://notgoogle.com/search?q=lamp", 200, empty, None),
+        ("https://example.test/?u=https://www.google.com/sorry/", 200, empty, None),
+    ):
+        for headers in ({"content-type": "text/html"}, {}):
+            answer = replace(_response(status=status, body=body, headers=headers), url=url)
+            if kind:
+                _expect(answer, "google", kind)
+            else:
+                assert detect_block(answer) is None, (url, body[:60])
+
+
 def test_content_type_gate() -> None:
     """Signals in a JSON body do not trigger HTML rules."""
     body = '<script>window._cf_chl_opt={cType:"managed"}</script>'
