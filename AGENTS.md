@@ -52,6 +52,17 @@ out of the README; they are described in `docs/advanced.md`.
   failed 0 of 8, and its fast mode made Windows worse
 - Every browser gets `--disable-component-update`: without it Brave downloads 30 to 90 MB per start
 - cloudscraper is opt-in only: no PyPI release since 2023
+- Cookies of a refused request never go to the browser: with them PerimeterX and Kasada refused
+  every visit, without them they let it in
+- A server browser must not show UTC (`clock.py`): Kasada let it in 0 of 2 times, and 3 of 3 times
+  with the zone of its address
+- Pages must see a mouse (`--blink-settings`), a window in front, whole mouse points and a force of
+  0.5 while the button is down. Before that DataDome let servers into G2 from 1 of 4 addresses,
+  also after its slider was solved; since then from 2 of 2
+- Quick requests name the newest Chrome (`chrome.py`, raised daily) and send its headers in its
+  order, measured from a real one: cookies come before `priority`
+- Without SwiftShader Cloudflare takes twice as long; claiming Chrome OS made everything worse
+- Etsy and Pokemon Center judge the address: the same browser passes from one and not from another
 
 ## User API (two paths only)
 
@@ -113,6 +124,8 @@ StealthPlex/                         # repo root
     factory.py / factory.pyi      # Fetch()
     fallback_client.py          # FallbackClient and AsyncFallbackClient: only the verbs
     router.py                   # Router: picks the engine, reuses passes; for both clients
+    chrome.py                   # name, version and header order of today's Chrome
+    clock.py                    # time zone of the address, for the browser
     steps.py                    # the steps of a request, run by threads or by asyncio
     options.py / headers.py     # options of a request, headers of a real browser
     detect.py / blocks.py       # which kind of block a response is

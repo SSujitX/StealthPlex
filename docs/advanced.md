@@ -92,6 +92,26 @@ with fetch.SB(uc=True) as sb:
     print(sb.get_page_source())
 ```
 
+## What a request looks like
+
+Without your own `impersonate=` or `emulation=`, a quick request is the newest Chrome in every
+detail a site can see: the encryption, the order of the headers and of the cookies, and the version.
+The version is raised by a daily workflow. Your own headers always win.
+
+With `engine=` or your own `impersonate=`, `emulation=`, `extra_fp=` or `orig_headers=`, nothing of
+this is touched.
+
+## What the browser does
+
+- It closes as soon as the page is there, or when the site refuses for good. An unknown refusal
+  gets three seconds to turn into the page.
+- At most three browsers are open at once, fewer on small machines. Waiting for a free one does not count against
+  `browser_timeout`.
+- Its mouse is its own. The mouse of your computer never moves.
+- On a computer that is set to UTC, and behind a proxy, it shows the time zone of its address. That
+  takes one question to `workers.cloudflare.com` through the same proxy. On Windows the browser
+  always shows the time of the computer.
+
 ## Environment variables
 
 | Name | Effect |
