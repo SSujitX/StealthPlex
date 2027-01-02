@@ -27,7 +27,7 @@ from StealthPlex.network import classify_error, followed_redirect, redact
 from StealthPlex.passbook import Passbook
 from StealthPlex.progress import Messages
 from StealthPlex.response import Response
-from StealthPlex.session import EXIT_COOKIES, Pass, Session
+from StealthPlex.session import Pass, Session, is_check_cookie
 from StealthPlex.steps import Flow, Pause, Send, Take, Work
 from StealthPlex.types import BROWSER_ENGINES, EngineId
 
@@ -41,6 +41,7 @@ _VENDOR_NAMES = {
     "aws_waf": "AWS",
     "cloudflare": "Cloudflare",
     "datadome": "DataDome",
+    "google": "Google",
     "imperva": "Imperva",
     "kasada": "Kasada",
     "perimeterx": "PerimeterX",
@@ -268,8 +269,10 @@ class Router:
                 return None
             trail.errors.pop(engine_id, None)
             trail.unreachable = False
-            self._session.store(self._received(raw), job.proxy, identity)
             response = self._finish(raw, trail)
+            # The cookies of a refusal mark their owner as a bot, also in a browser.
+            if response.block is None or response.block.vendor == "unknown":
+                self._session.store(self._received(raw), job.proxy, identity)
             if earned and response.block and response.block.next_step == "browser":
                 self._session.drop_pass(earned, job.url, response.url)
             return response
@@ -350,7 +353,7 @@ class Router:
             c
             for c in self._saved_cookies(job, identity)
             if domain_matches(host, c.domain, host_only=c.host_only)
-            and (identity or c.name.lower() not in EXIT_COOKIES)
+            and (identity or not is_check_cookie(c.name))
         )
         options = {
             "cookies": job.cookies,

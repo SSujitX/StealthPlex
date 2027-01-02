@@ -842,6 +842,31 @@ def test_saved_cookies() -> None:
     assert sent == [("sid", "ELSEWHERE")], sent
 
 
+def test_browser_starts_without_the_cookies_of_a_refusal() -> None:
+    """Cookies that name a refused visitor would get the browser refused as well."""
+    answers = {
+        "/": (200, "<html>home</html>", ("sid", "_pxhd", "visid_incap_1")),
+        "/shop": (403, '<div id="px-captcha"></div>', ("_pxhd", "seen")),
+        "/own": (401, "<html>Members only</html>", ("csrf",)),
+    }
+
+    def site(method: str, url: str, _: dict[str, Any]) -> Response:
+        path = "/" + url.rpartition("/")[2]
+        status, text, names = answers[path]
+        cookies = tuple(Cookie(name, path, "example.com") for name in names)
+        return make_response("curl_cffi", status, text, url, cookie_list=cookies)
+
+    fast, browser = FakeHttp("curl_cffi", site), FakeBrowser("seleniumbase", passes)
+    with Engines(curl_cffi=fast, seleniumbase=browser):
+        fetch = Fetch()
+        for path in ("/", "/own", "/shop"):
+            fetch.get(f"https://example.com{path}")
+    given = {c.name: c.value for c in browser.calls[-1][2]["cookie_list"]}
+    assert given == {"sid": "/", "csrf": "/own"}, given
+    sent = {c.name: c.value for c in fast.calls[2][2]["cookie_list"]}
+    assert sent == given | {"_pxhd": "/", "visid_incap_1": "/"}, sent
+
+
 def test_own_cookie_wins_everywhere() -> None:
     """Saved cookies of other paths, or for https only, do not come back after a redirect."""
     fast, browser = FakeHttp("curl_cffi", needs_pass), FakeBrowser("seleniumbase", passes)
