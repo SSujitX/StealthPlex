@@ -374,10 +374,11 @@ class Router:
             "identity": identity,
             "proxy": job.proxy,
             "timeout": seconds,
-            # Scrapling waits 5 seconds for a Cloudflare check, also where there is none.
-            "solve_cloudflare": trail.vendor in ("", "Cloudflare"),
             **job.browser_options,
         }
+        if engine_id == "scrapling" and trail.vendor not in ("", "Cloudflare"):
+            # It waits 5 seconds for a Cloudflare check, also where there is none.
+            options["solve_cloudflare"] = False
         engine = self._engine(engine_id)
         yield Take(BROWSER_SLOTS)
         started = time.monotonic()

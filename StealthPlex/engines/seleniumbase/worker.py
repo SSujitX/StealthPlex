@@ -184,11 +184,14 @@ def _ask_frame(sb: Any, address: str, script: str) -> Any:
 
     run = sb.loop.run_until_complete
     run(sb.driver.update_targets())
-    for frame in sb.driver.targets:
+    # Frames that are gone stay in this list, before the new ones.
+    for frame in reversed(sb.driver.targets):
         if frame.target.type_ == "iframe" and address in frame.target.url:
             frame.websocket_url = frame.websocket_url.replace("/iframe/", "/page/")
-            answer, _error = run(frame.send(runtime.evaluate(script, return_by_value=True)))
-            return answer.value
+            with suppress(Exception):
+                answer, _error = run(frame.send(runtime.evaluate(script, return_by_value=True)))
+                if answer is not None and answer.value:
+                    return answer.value
     return None
 
 
