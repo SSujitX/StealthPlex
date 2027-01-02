@@ -1,0 +1,26 @@
+window.__fp='';(async()=>{const o={},n=navigator,s=screen;const t=async(k,f)=>{try{o[k]=await f()}catch(e){o[k]='ERR '+e.name}};
+await t('ua',()=>n.userAgent);await t('uadata',()=>n.userAgentData.getHighEntropyValues(['platform','platformVersion','architecture','bitness','model','fullVersionList','wow64','formFactors']));
+for(const k of ['webdriver','platform','language','hardwareConcurrency','deviceMemory','maxTouchPoints','vendor','pdfViewerEnabled','cookieEnabled','doNotTrack'])await t(k,()=>n[k]);
+await t('languages',()=>n.languages.join());await t('plugins',()=>[...n.plugins].map(p=>p.name).join());await t('mimeTypes',()=>n.mimeTypes.length);
+await t('connection',()=>{const c=n.connection;return [c.effectiveType,c.rtt,c.downlink,c.type]});
+await t('screen',()=>[s.width,s.height,s.availWidth,s.availHeight,s.availLeft,s.availTop,s.colorDepth,s.orientation.type,s.isExtended]);
+await t('window',()=>[innerWidth,innerHeight,outerWidth,outerHeight,screenX,screenY,devicePixelRatio]);await t('visible',()=>[document.visibilityState,document.hasFocus()]);
+await t('webgl',()=>{const g=document.createElement('canvas').getContext('webgl');const e=g.getExtension('WEBGL_debug_renderer_info');return [g.getParameter(e.UNMASKED_VENDOR_WEBGL),g.getParameter(e.UNMASKED_RENDERER_WEBGL),g.getSupportedExtensions().length,g.getParameter(3379)]});
+await t('webgl2',()=>!!document.createElement('canvas').getContext('webgl2'));await t('webgpu',async()=>{if(!n.gpu)return 'none';const a=await n.gpu.requestAdapter();return a?[a.info.vendor,a.info.architecture,a.info.description]:'null adapter'});
+await t('media',()=>['(prefers-color-scheme: dark)','(pointer: fine)','(hover: hover)','(any-pointer: coarse)','(color-gamut: p3)','(color-gamut: srgb)','(prefers-reduced-motion: reduce)','(dynamic-range: high)','(forced-colors: active)'].filter(q=>matchMedia(q).matches));
+await t('voices',async()=>{let v=speechSynthesis.getVoices();if(!v.length){await new Promise(r=>{speechSynthesis.onvoiceschanged=r;setTimeout(r,800)});v=speechSynthesis.getVoices()}return [v.length,(v[0]||{}).name]});
+await t('devices',async()=>(await n.mediaDevices.enumerateDevices()).map(d=>d.kind).join());await t('permission',async()=>[Notification.permission,(await n.permissions.query({name:'notifications'})).state]);
+await t('codecs',()=>{const v=document.createElement('video');return ['video/mp4; codecs="avc1.42E01E"','audio/mp4; codecs="mp4a.40.2"','video/webm; codecs="vp9"','video/mp4; codecs="hev1.1.6.L93.B0"','video/mp4; codecs="av01.0.05M.08"'].map(c=>v.canPlayType(c)||'no')});
+await t('fonts',()=>{const c=document.createElement('canvas').getContext('2d'),m=(f)=>{c.font='72px '+f;return c.measureText('mmmmmmmmmmlli0O').width},b={};for(const g of ['monospace','serif','sans-serif'])b[g]=m(g);return ['Arial','Times New Roman','Courier New','Verdana','Georgia','Segoe UI','Calibri','Tahoma','Helvetica Neue','Ubuntu','DejaVu Sans','Liberation Sans','Noto Sans','Noto Color Emoji','Cantarell','Roboto','Comic Sans MS','Impact','MS Gothic','Noto Sans CJK JP'].filter(f=>Object.keys(b).some(g=>m('"'+f+'",'+g)!==b[g]))});
+await t('intl',()=>{const r=Intl.DateTimeFormat().resolvedOptions();return [r.timeZone,r.locale,new Date().getTimezoneOffset()]});await t('chrome',()=>Object.keys(window.chrome||{}).join());await t('brave',()=>!!n.brave);
+await t('quota',async()=>Math.round((await n.storage.estimate()).quota/1e9)+' GB');await t('heap',()=>Math.round(performance.memory.jsHeapSizeLimit/1e6));
+await t('battery',async()=>{const b=await n.getBattery();return [b.charging,b.level]});
+const h=async b=>[...new Uint8Array(await crypto.subtle.digest('SHA-1',b))].slice(0,6).map(x=>x.toString(16)).join('');
+await t('canvas',async()=>{const c=document.createElement('canvas');c.width=240;c.height=60;const x=c.getContext('2d');x.font='18px Arial';x.fillText('Hello \u{1F603} wörld',4,30);return h(new TextEncoder().encode(c.toDataURL()))});
+await t('audio',async()=>{const a=new OfflineAudioContext(1,5000,44100),z=a.createOscillator(),k=a.createDynamicsCompressor();z.type='triangle';z.frequency.value=1e4;z.connect(k);k.connect(a.destination);z.start();const b=await a.startRendering();return b.getChannelData(0).slice(4500,5000).reduce((p,q)=>p+Math.abs(q),0)});
+await t('audioctx',()=>{const a=new AudioContext();return [a.sampleRate,a.baseLatency,a.outputLatency,a.destination.maxChannelCount]});
+await t('cdp',()=>{let hit=false;const e=new Error();Object.defineProperty(e,'stack',{get(){hit=true;return ''}});console.debug(e);return hit});
+await t('worker',()=>new Promise(r=>{const w=new Worker(URL.createObjectURL(new Blob(["postMessage([navigator.userAgent,navigator.platform,navigator.hardwareConcurrency,navigator.languages.join(),navigator.webdriver,Intl.DateTimeFormat().resolvedOptions().timeZone])"])));w.onmessage=e=>r(e.data);setTimeout(()=>r('timeout'),1500)}));
+await t('webrtc',()=>new Promise(r=>{const p=new RTCPeerConnection({iceServers:[]}),c=[];p.createDataChannel('x');p.onicecandidate=e=>{if(e.candidate)c.push(e.candidate.type);else r(c.join())};p.createOffer().then(f=>p.setLocalDescription(f));setTimeout(()=>r(c.join()||'none'),1200)}));
+await t('globals',()=>Object.getOwnPropertyNames(window).filter(k=>/cdc_|driver|selenium|zendriver|puppeteer|playwright|__/i.test(k)&&k!=='__fp'));
+window.__fp=JSON.stringify(o)})()

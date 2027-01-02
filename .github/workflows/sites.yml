@@ -11,4 +11,11 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv venv --python 3.13 && uv pip install . pyautogui python-xlib
       - run: curl -s https://ipinfo.io/json | grep -E "org|region|timezone"
-      - run: uv run --no-sync python lab/real.py
+      - run: |
+          P="uv run --no-sync python"; $P lab/film.py g2 https://www.g2.com/ 0.8; $P lab/fp.py
+          $P lab/film.py trip https://www.tripadvisor.com/ 1.5 > a.txt 2>&1 &
+          $P lab/film.py pokemon https://www.pokemoncenter.com/ 1.5 > b.txt 2>&1 &
+          $P lab/film.py g2b https://www.g2.com/ 1.5; wait; cat a.txt b.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: shots, path: shots, retention-days: 1 }
