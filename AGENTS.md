@@ -58,7 +58,7 @@ out of the README; they are described in `docs/advanced.md`.
   with the zone of its address
 - Pages must see a mouse (`--blink-settings`), a window in front, whole mouse points and a force of
   0.5 while the button is down. Before that DataDome let servers into G2 from 1 of 4 addresses,
-  also after its slider was solved; since then from 2 of 2
+  also after its slider was solved; since then from 3 of 3
 - Quick requests name the newest Chrome (`chrome.py`, raised daily) and send its headers in its
   order, measured from a real one: cookies come before `priority`
 - Without SwiftShader Cloudflare takes twice as long; claiming Chrome OS made everything worse
