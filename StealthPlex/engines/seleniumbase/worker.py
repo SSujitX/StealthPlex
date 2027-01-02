@@ -25,15 +25,27 @@ _OTHER_CHECKS_TIME = 12.0
 _BANNED_RE = re.compile(r"""['"]t['"]\s*:\s*['"]bv['"]""", re.IGNORECASE)
 # A site may have checks of two companies, one after the other.
 _MOST_CHECKS = 3
-# PerimeterX wants its button held down: how long, try by try.
-_HOLD_SECONDS = (4.0, 9.0)
-# After the button is released the page loads within three seconds.
-_AFTER_HOLD = 5.0
+# After the button of the mouse is released the page loads within three seconds.
+_AFTER_HAND = 5.0
 _BUTTON_JS = (
     "(() => { const box = document.querySelector('#px-captcha');"
     " if (!box || !box.querySelector('iframe')) return '';"
     " box.scrollIntoView({block: 'center'}); const r = box.getBoundingClientRect();"
     " return r.height < 40 ? '' : JSON.stringify([r.x, r.y, r.width, r.height]); })()"
+)
+# DataDome shows its slider in a frame of its own site.
+_SLIDER_FRAME = "captcha-delivery.com/captcha/"
+_FRAME_JS = (
+    f"(() => {{ const frame = document.querySelector('iframe[src*=\"{_SLIDER_FRAME}\"]');"
+    " if (!frame) return ''; const r = frame.getBoundingClientRect();"
+    " return JSON.stringify([r.x, r.y]); })()"
+)
+_SLIDER_JS = (
+    "(() => { const parts = ['.slider', '.sliderTarget'].map((n) => document.querySelector(n));"
+    " if (parts.some((part) => !part || !part.offsetWidth)) return '';"
+    " parts[0].scrollIntoView({block: 'center'});"
+    " return JSON.stringify(parts.map((part) => { const r = part.getBoundingClientRect();"
+    " return [r.x + r.width / 2, r.y + r.height / 2]; })); })()"
 )
 _LOOK_AGAIN = 0.15
 _START_TRIES = 4
@@ -98,65 +110,116 @@ def _load_detection() -> Callable[[Any], Any]:
     return detect_block
 
 
-def _is_other_check(sb: Any, source: str) -> bool:
-    """True while a check is open that may pass by itself, or with a held button."""
+def _other_check(sb: Any, source: str) -> str | None:
+    """Return whose check is open, if it may pass by itself or with a hand on the mouse."""
     page = SimpleNamespace(
         status_code=int(sb.evaluate(_STATUS_JS) or 0), headers={}, engine="seleniumbase",
         text=source, content=b"", url=str(sb.evaluate("document.URL")),
     )
     block = _load_detection()(page)
     if block is None or block.next_step != "browser":
-        return False
-    return block.vendor != "datadome" or not _BANNED_RE.search(source)
+        return None
+    if block.vendor == "datadome" and _BANNED_RE.search(source):
+        return None
+    return block.vendor
 
 
-def _hold_button(sb: Any, seconds: float) -> bool:
-    """Hold PerimeterX's button down with a hand that is never quite still."""
+def _mouse(sb: Any, kind: str, x: float, y: float, *, down: bool = False) -> None:
+    """Send one event of the mouse to the page; the mouse of the computer stays where it is."""
     from mycdp import input_
 
-    found = sb.evaluate(_BUTTON_JS)
-    if not found:
-        return False
+    moved = kind == "mouseMoved"
+    event = input_.dispatch_mouse_event(
+        kind, x=x, y=y, buttons=int(down), click_count=int(not moved),
+        button=None if moved and not down else input_.MouseButton.LEFT,
+    )
+    sb.loop.run_until_complete(sb.page.send(event))
 
-    def mouse(kind: str, x: float, y: float, *, down: bool = False) -> None:
-        """Send one event of the mouse to the page."""
-        moved = kind == "mouseMoved"
-        event = input_.dispatch_mouse_event(
-            kind, x=x, y=y, buttons=int(down), click_count=int(not moved),
-            button=None if moved and not down else input_.MouseButton.LEFT,
-        )
-        sb.loop.run_until_complete(sb.page.send(event))
 
-    left, top, width, height = json.loads(found)
-    # The button is at the left or in the middle of its box.
-    x, y = left + width * random.uniform(0.3, 0.45), top + height * random.uniform(0.4, 0.6)
+def _press(sb: Any, x: float, y: float) -> None:
+    """Move the mouse to a point like a hand does, and press its button."""
     start_x, start_y, steps = random.uniform(40, 300), random.uniform(40, 200), 18
     for step in range(1, steps + 1):
         part = step / steps
         part *= part * (3 - 2 * part)
         shake = random.uniform(-1.5, 1.5) if step < steps else 0.0
-        mouse("mouseMoved", start_x + (x - start_x) * part, start_y + (y - start_y) * part + shake)
+        over, under = start_x + (x - start_x) * part, start_y + (y - start_y) * part + shake
+        _mouse(sb, "mouseMoved", over, under)
         time.sleep(random.uniform(0.008, 0.025))
     time.sleep(random.uniform(0.1, 0.2))
-    mouse("mousePressed", x, y, down=True)
+    _mouse(sb, "mousePressed", x, y, down=True)
+
+
+def _hold_button(sb: Any, seconds: float) -> bool:
+    """Hold PerimeterX's button down with a hand that is never quite still."""
+    found = sb.evaluate(_BUTTON_JS)
+    if not found:
+        return False
+    left, top, width, height = json.loads(found)
+    # The button is at the left or in the middle of its box.
+    x, y = left + width * random.uniform(0.3, 0.45), top + height * random.uniform(0.4, 0.6)
+    _press(sb, x, y)
     try:
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             time.sleep(random.uniform(0.1, 0.3))
-            mouse(
-                "mouseMoved", x + random.uniform(-0.6, 0.6), y + random.uniform(-0.6, 0.6),
-                down=True,
-            )
+            near_x, near_y = x + random.uniform(-0.6, 0.6), y + random.uniform(-0.6, 0.6)
+            _mouse(sb, "mouseMoved", near_x, near_y, down=True)
     finally:
-        mouse("mouseReleased", x, y)
+        _mouse(sb, "mouseReleased", x, y)
     return True
+
+
+def _ask_frame(sb: Any, address: str, script: str) -> Any:
+    """Run a script inside a frame of another site, which has a connection of its own."""
+    from mycdp import runtime
+
+    run = sb.loop.run_until_complete
+    run(sb.driver.update_targets())
+    for frame in sb.driver.targets:
+        if frame.target.type_ == "iframe" and address in frame.target.url:
+            frame.websocket_url = frame.websocket_url.replace("/iframe/", "/page/")
+            answer, _error = run(frame.send(runtime.evaluate(script, return_by_value=True)))
+            return answer.value
+    return None
+
+
+def _move_slider(sb: Any, seconds: float) -> bool:
+    """Draw DataDome's slider to its end, first fast and then slower, like a hand."""
+    place = sb.evaluate(_FRAME_JS)
+    found = place and _ask_frame(sb, _SLIDER_FRAME, _SLIDER_JS)
+    if not found:
+        return False
+    (left, top), ((x, y), (end, _)) = json.loads(place), json.loads(found)
+    x, y = left + x + random.uniform(-9, 9), top + y + random.uniform(-6, 6)
+    # The slider stops at its end; a hand goes a little further.
+    way, sink, steps = left + end - x + random.uniform(16, 26), random.uniform(1, 5), 38
+    _press(sb, x, y)
+    try:
+        time.sleep(random.uniform(0.08, 0.15))
+        for step in range(1, steps + 1):
+            part = 1 - (1 - step / steps) ** 2.2
+            down_by = sink * part + random.uniform(-0.8, 0.8)
+            _mouse(sb, "mouseMoved", x + way * part, y + down_by, down=True)
+            time.sleep(seconds / steps * random.uniform(0.6, 1.4))
+        time.sleep(random.uniform(0.12, 0.3))
+    finally:
+        _mouse(sb, "mouseReleased", x + way, y + sink)
+    return True
+
+
+# What a visitor does with the mouse for the check of a company: one entry for each try.
+_BY_HAND: dict[str, tuple[tuple[Callable[[Any, float], bool], float], ...]] = {
+    "perimeterx": ((_hold_button, 4.0), (_hold_button, 9.0)),
+    "datadome": ((_move_slider, 0.8), (_move_slider, 1.4)),
+}
 
 
 def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
     """Return the page source once the challenge is gone or time is up."""
-    next_click = next_hold = time.monotonic() + 2.0
+    next_click = next_hand = time.monotonic() + 2.0
     others_end, checks = deadline, set[float]()
-    holds, source = list(_HOLD_SECONDS), ""
+    by_hand, source = {vendor: list(tries) for vendor, tries in _BY_HAND.items()}, ""
     while True:
         with suppress(Exception):
             opened = sb.evaluate(_DOCUMENT_JS)
@@ -164,19 +227,21 @@ def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
             # A passed check loads the next page, maybe just while its source is read.
             whole = isinstance(opened, (int, float)) and opened > 0
             if whole and not _is_challenge(source) and sb.evaluate(_DOCUMENT_JS) == opened:
-                if not _is_other_check(sb, source):
+                vendor = _other_check(sb, source)
+                if vendor is None:
                     return source
                 if opened not in checks and len(checks) < _MOST_CHECKS:
                     checks.add(opened)
                     others_end = time.monotonic() + _OTHER_CHECKS_TIME
                 if time.monotonic() >= others_end:
                     return source
-                hold = solve and holds and "px-captcha" in source
-                if hold and next_hold <= time.monotonic() < deadline - holds[0]:
-                    if _hold_button(sb, holds[0]):
-                        del holds[0]
-                        others_end = next_hold = time.monotonic() + _AFTER_HOLD
-                        others_end += 3.0 if holds else 0.0
+                tries = by_hand.get(vendor) if solve else None
+                if tries and next_hand <= time.monotonic() < deadline - tries[0][1]:
+                    use_hand, seconds = tries[0]
+                    if use_hand(sb, seconds):
+                        del tries[0]
+                        others_end = next_hand = time.monotonic() + _AFTER_HAND
+                        others_end += 3.0 if tries else 0.0
         if time.monotonic() >= deadline:
             return source
         if solve and _is_challenge(source) and time.monotonic() >= next_click:
