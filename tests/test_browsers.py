@@ -1320,7 +1320,8 @@ def test_browser_time_limits() -> None:
                 engine.request("GET", "https://example.test/", timeout=20.0)
             except FetchError as exc:
                 assert "stop here" in str(exc)
-        assert run.call_args.args[4] == 20.0 + extra, (module, run.call_args)
+        # What came before the start, such as a virtual screen, is taken off.
+        assert 15.0 < run.call_args.args[4] - extra <= 20.0, (module, run.call_args)
 
 
 _LEAVES_PROCESSES = r"""
