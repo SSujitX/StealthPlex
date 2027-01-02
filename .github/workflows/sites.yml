@@ -1,0 +1,15 @@
+name: Sites lab
+on: { push: { branches: ["lab/sites"] } }
+permissions: { contents: read }
+concurrency: { group: lab, cancel-in-progress: true }
+jobs:
+  all:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv venv --python 3.13 && uv pip install .
+      - run: curl -s https://ipinfo.io/org
+      - run: uv run --no-sync python lab/checks.py
