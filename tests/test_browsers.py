@@ -501,30 +501,39 @@ def test_window_on_every_kind_of_machine() -> None:
 def test_time_zone_fits_the_address() -> None:
     """A server set to UTC, and a browser behind a proxy, show the zone of their address."""
     utc, home, proxy = ("UTC", "UTC"), ("CET", "CEST"), "http://user:secret@proxy.test:1"
-    for system, names, way, country, same, expected, asked in (
-        ("linux", utc, None, "DE", False, "Europe/Berlin", 1),
-        ("linux", utc, None, None, False, "America/New_York", 1),
-        ("linux", utc, None, "XX", False, "America/New_York", 1),
-        ("linux", utc, proxy, "JP", False, "Asia/Tokyo", 1),
-        ("linux", home, None, "US", False, None, 0),
-        ("linux", home, proxy, "US", False, "America/New_York", 1),
-        ("linux", home, proxy, "DE", True, None, 1),
-        ("linux", home, proxy, None, False, None, 1),
-        ("darwin", home, proxy, "JP", False, "Asia/Tokyo", 1),
-        ("win32", utc, proxy, "JP", False, None, 0),
+    texas, nobody = '{"country":"US","timezone":"America/Chicago","asn":1}', OSError("offline")
+    strange = '{"timezone":"; rm"}'
+
+    def only(country: str) -> tuple[Any, str]:
+        """The first address fails, the second one knows the country."""
+        return nobody, f"fl=1\nip=::1\nloc={country}\ntls=1\n"
+
+    for system, names, way, answers, same, expected in (
+        ("linux", utc, None, (texas,), False, "America/Chicago"),
+        ("linux", utc, None, only("DE"), False, "Europe/Berlin"),
+        ("linux", utc, None, (strange, only("DE")[1]), False, "Europe/Berlin"),
+        ("linux", utc, None, (nobody, nobody), False, "America/New_York"),
+        ("linux", utc, None, only("XX"), False, "America/New_York"),
+        ("linux", utc, proxy, only("JP"), False, "Asia/Tokyo"),
+        ("linux", home, None, (), False, None),
+        ("linux", home, proxy, (texas,), False, "America/Chicago"),
+        ("linux", home, proxy, (texas,), True, None),
+        ("linux", home, proxy, (nobody, nobody), False, None),
+        ("darwin", home, proxy, only("JP"), False, "Asia/Tokyo"),
+        ("win32", utc, proxy, (), False, None),
     ):
-        answer = f"fl=1\nip=::1\nloc={country}\ntls=1\n" if country else OSError("offline")
         with (
             mock.patch.object(clock.sys, "platform", system),
             mock.patch.object(clock.time, "tzname", names),
             mock.patch.object(clock, "_is_same_time", return_value=same),
-            mock.patch.object(clock, "_ask", side_effect=[answer]) as ask,
-            mock.patch.dict(clock._countries, clear=True),
+            mock.patch.object(clock, "_ask", side_effect=answers) as ask,
+            mock.patch.dict(clock._known, clear=True),
         ):
             # The second question is answered from memory.
             found = (clock.browser_zone(way), clock.browser_zone(way))
-        assert found == (expected, expected), (system, names, way, country, found)
-        assert ask.call_count == asked and all(c.args == (way,) for c in ask.call_args_list)
+        assert found == (expected, expected), (system, names, way, answers, found)
+        assert ask.call_count == len(answers)
+        assert all(call.args[1] == way for call in ask.call_args_list)
 
 
 def test_browser_that_starts_late_gets_another_try() -> None:
@@ -913,6 +922,77 @@ def test_perimeterx_button_is_held() -> None:
                     assert 280 <= event["x"] <= 370 and 240 <= event["y"] <= 260, event
         short = _Page(1)
         assert worker._wait_for_page(short, clock[0] + 3, True) == captcha and not short.mouse
+
+
+def test_datadome_slider_is_moved_to_its_end() -> None:
+    """DataDome's slider is drawn inside its frame, twice at most, and never for a ban."""
+    check = "<script>var dd={'rt':'c','t':'fe','host':'geo.captcha-delivery.com'}</script>"
+    worker, now = seleniumbase_worker, [1000.0]
+    parts = "[[500, 300], [720, 300]]"
+
+    class _Page:
+        def __init__(self, opens_after: int, parts: str) -> None:
+            self.opens_after, self.parts = opens_after, parts
+            self.mouse, self.asked = list[Any](), list[str]()
+            self.loop = self.page = self.driver = self
+            address = "https://geo.captcha-delivery.com/captcha/?a=1"
+            frame = mock.Mock(websocket_url="ws://h:1/devtools/iframe/7")
+            frame.target.configure_mock(type_="iframe", url=address)
+            frame.send = self._answer
+            other = mock.Mock()
+            other.target.configure_mock(type_="iframe", url="https://ads.test/")
+            self.targets, self.frame = [other, frame], frame
+
+        def _answer(self, command: Any) -> Any:
+            self.asked.append(next(command)["params"]["expression"])
+            return mock.Mock(value=self.parts), None
+
+        def update_targets(self) -> None:
+            pass
+
+        def evaluate(self, script: str) -> Any:
+            if script == worker._FRAME_JS:
+                return "[10, 20]"
+            return 403 if "responseStatus" in script else 100.5
+
+        def get_page_source(self) -> str:
+            moves = sum(event["type"] == "mouseReleased" for event in self.mouse)
+            return "real" if moves >= self.opens_after else check
+
+        def send(self, command: Any) -> None:
+            self.mouse.append(next(command)["params"])
+
+        def run_until_complete(self, sent: Any) -> Any:
+            return sent
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    with (
+        mock.patch.object(worker.time, "sleep", sleep),
+        mock.patch.object(worker.time, "monotonic", lambda: now[0]),
+    ):
+        for opens_after, solve, found, moves, result in (
+            (1, True, parts, 1, "real"), (2, True, parts, 2, "real"), (3, True, parts, 2, check),
+            (1, False, parts, 0, check), (1, True, "", 0, check),
+        ):
+            page, began = _Page(opens_after, found), now[0]
+            assert worker._wait_for_page(page, now[0] + 60, solve) == result
+            kinds = [event["type"] for event in page.mouse]
+            assert kinds.count("mousePressed") == kinds.count("mouseReleased") == moves
+            assert now[0] - began < 30, "a captcha that does not open must not take for ever"
+            assert set(page.asked) <= {worker._SLIDER_JS}
+            pressed = None
+            for event in page.mouse:
+                if event["type"] == "mousePressed":
+                    pressed = event
+                    assert 500 <= event["x"] <= 520 and 313 <= event["y"] <= 327, event
+                elif event["type"] == "mouseReleased":
+                    # As far as from the slider to its target, and a little further.
+                    assert event["x"] - pressed["x"] >= 225, (pressed, event)
+                    assert 745 <= event["x"] <= 757, event
+            if moves:
+                assert page.frame.websocket_url == "ws://h:1/devtools/page/7"
 
 
 def test_scrapling_starts_the_preferred_browser() -> None:
