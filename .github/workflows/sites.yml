@@ -11,10 +11,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv venv --python 3.13 && uv pip install . pyautogui python-xlib
       - run: curl -s https://ipinfo.io/json | grep -E "org|region|timezone"
-      - run: |
-          P="uv run --no-sync python lab/wander.py"; E="https://www.ebay.com/sch/i.html?_nkw=lamp"; G=https://www.glassdoor.com/Job/index.htm; F=https://www.wayfair.com/
-          (for i in 1 2; do $P ebay$i "$E" mouse; $P ebay$i "$E" still; done) > a.txt 2>&1 &
-          $P way $F mouse; $P glass $G mouse; $P glass $G still; $P way $F still; wait; cat a.txt
+      - run: uv run --no-sync python lab/holdfilm.py https://www.wayfair.com/ shots
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: shots, path: shots, retention-days: 1 }
