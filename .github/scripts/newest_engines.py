@@ -23,7 +23,7 @@ TIMEOUT = 20.0
 FINAL_VERSION = re.compile(r"^(\d+(?:\.\d+)*)(?:\.post(\d+))?$")
 REQUIREMENT = re.compile(
     r"^\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*>=\s*"
-    r"(?P<version>\d+(?:\.\d+)*)\s*(?:;.*)?$"
+    r"(?P<version>\d+(?:\.\d+)*(?:\.post\d+)?)\s*(?:;.*)?$"
 )
 
 
@@ -92,8 +92,7 @@ def _satisfies(version: tuple[int, ...], clauses: list[tuple[str, tuple[int, ...
     for op, target, wildcard in clauses:
         target_key = _release_key(target)
         if wildcard:
-            prefix = target_key[: len(_release_key(target))]
-            matches = key[: len(prefix)] == prefix
+            matches = version[: len(target)] == target
             if op == "==" and not matches:
                 return False
             if op == "!=" and matches:
@@ -109,7 +108,7 @@ def _satisfies(version: tuple[int, ...], clauses: list[tuple[str, tuple[int, ...
             return False
         if op == "==" and not key == target_key:
             return False
-        if op == "!=" and not key == target_key:
+        if op == "!=" and key == target_key:
             return False
     return True
 
@@ -123,7 +122,8 @@ def _allows_all_supported(candidate: str | None, project_requires: str) -> bool:
         project_clauses = _parse_spec(project_requires)
     except ValueError:
         return False
-    tested = [(3, minor, 99) for minor in range(NEWEST_PYTHON + 1)]
+    # The first and a late patch version of every Python.
+    tested = [(3, minor, patch) for minor in range(NEWEST_PYTHON + 1) for patch in (0, 99)]
     supported = [version for version in tested if _satisfies(version, project_clauses)]
     return all(_satisfies(version, candidate_clauses) for version in supported)
 

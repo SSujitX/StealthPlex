@@ -33,9 +33,9 @@ on:
         type: boolean
         default: false
       tested:
-        description: Skip the tests, because this commit has just passed them
-        type: boolean
-        default: false
+        description: Leave empty. Commit that has passed the tests; any other one is tested again
+        type: string
+        default: ""
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
@@ -49,13 +49,13 @@ concurrency:
 jobs:
   test:
     name: Test
-    if: ${{ !inputs.tested }}
+    if: ${{ inputs.tested != github.sha }}
     uses: ./.github/workflows/tests.yml
 
   publish:
     name: PyPI and GitHub Release
     needs: test
-    if: ${{ !cancelled() && (needs.test.result == 'success' || inputs.tested) }}
+    if: ${{ !cancelled() && (needs.test.result == 'success' || inputs.tested == github.sha) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -149,7 +149,7 @@ jobs:
 
       # Nobody watches a release that the daily engine run has started.
       - name: Open an issue if an automatic release failed
-        if: ${{ failure() && inputs.tested }}
+        if: ${{ failure() && inputs.tested != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

@@ -10,6 +10,7 @@ _CURL_UNREACHABLE = frozenset({5, 6, 7, 97})
 _CURL_CONNECT = frozenset({35, 96})
 # The connection broke after the request went out, often because it was kept open too long.
 _CURL_DROPPED = frozenset({16, 18, 52, 55, 56, 92, 95})
+_WREQ_DROPPED = ("incompletemessage", "incompletebody", "connectionreset", "connectionaborted")
 
 
 def classify_error(exc: BaseException) -> Failure:
@@ -25,7 +26,7 @@ def classify_error(exc: BaseException) -> Failure:
         return "connect" if code in _CURL_CONNECT else "other"
     text = str(exc).lower()
     if "is_connect error" not in text:
-        return "other"
+        return "dropped" if any(part in text for part in _WREQ_DROPPED) else "other"
     if "dns error" in text or "connectionrefused" in text:
         return "unreachable"
     return "connect"
@@ -41,12 +42,15 @@ def redact(text: str, proxy: str | None) -> str:
     """Remove the proxy user name and password from an error text."""
     if not proxy:
         return text
-    # urlsplit would end the address at a "#" or "?" inside the password.
-    login, found, _ = proxy.rpartition("://")[2].rpartition("@")
-    if not found:
-        return text
-    user, _, password = login.partition(":")
-    for secret, is_name in ((password, False), (user, True)):
+    # urlsplit would end the address at a "#" or "?" inside the password. An "@" may stand in
+    # the password or behind the address, so both readings are taken out.
+    address = proxy.rpartition("://")[2]
+    logins = {part.rpartition("@")[0] for part in (address, address.partition("/")[0])}
+    secrets: list[tuple[str, bool]] = []
+    for login in sorted(logins - {""}, key=len, reverse=True):
+        user, _, password = login.partition(":")
+        secrets += [(password, False), (user, True)]
+    for secret, is_name in secrets:
         plain = unquote(secret)
         forms = {secret, plain, quote(plain, safe=""), quote(plain)} - {""}
         for form in sorted(forms, key=len, reverse=True):

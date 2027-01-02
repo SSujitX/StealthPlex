@@ -72,8 +72,9 @@ asyncio.run(main())
 
 Access standard or async WebSockets:
 ```python
-ws = fetch.WebSocket("wss://example.com/socket")
-# Or async version: fetch.AsyncWebSocket
+with fetch.Session(impersonate="chrome") as session:
+    ws = session.ws_connect("wss://example.com/socket")
+# In an AsyncSession: ws = await session.ws_connect(...)
 ```
 
 ---

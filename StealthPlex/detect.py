@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
 from StealthPlex.blocks import Block, BlockKind
+from StealthPlex.types import BROWSER_ENGINES
 
 if TYPE_CHECKING:
     from StealthPlex.response import Response
@@ -50,7 +51,7 @@ _CF_PAGE_MARKERS = (
 )
 # The whole body of Cloudflare's short error, also as a browser shows plain text.
 _CF_SHORT_ERROR_RE = re.compile(r"error(?:[ _]code)?:?\s*\d{4}")
-_HIDDEN_RE = re.compile(r"<(head|title|style|script)\b.*?</\1\s*>", re.DOTALL)
+_HIDDEN_RE = re.compile(r"<(head|title|style|script|noscript)\b.*?</\1\s*>", re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]*>")
 _HUMAN_CHECK_TITLES = ("denied", "human", "robot", "verif")
 # Cloudflare sends its 10xx error pages with these; 530 is handled on its own.
@@ -62,6 +63,7 @@ _AKAMAI_REF_RE = re.compile(
 )
 _IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource")
 _KASADA_SCRIPT_RE = re.compile(r"<script[^>]*/ips\.js\b")
+_GOOGLE_RE = re.compile(r"https?://[\w.-]*\bgoogle(?:\.[a-z]{2,3}){1,2}/(sorry/|search\b)")
 
 # (vendor, kind, texts of which one is enough)
 _SUBSTRING_RULES: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
@@ -88,8 +90,14 @@ def detect_block(response: Response) -> Block | None:
 
     if 520 <= status <= 526:
         return None
+    google = _google_block(response, retry_after)
+    if google is not None:
+        return google
 
     scan = form in ("html", "text", "missing")
+    fast = bool(headers) and response.engine not in BROWSER_ENGINES
+    if status < 400 and (not scan or (fast and _length(response) > _SMALL_PAGE)):
+        return None
     raw = _body_prefix(response) if scan or form == "json" else ""
     low = raw.lower()
 
@@ -105,13 +113,12 @@ def detect_block(response: Response) -> Block | None:
                 return _cf_code_block(code, retry_after)
         return None
 
-    if scan and status < 400 and headers:
+    if status < 400 and fast:
         # Some checks come with a success status, as a tiny page.
-        if len(raw) <= _SMALL_PAGE:
-            if _IMPERVA_FRAME_RE.search(low):
-                return Block("imperva", "challenge", retry_after=retry_after)
-            return _script_check(low, retry_after)
-    elif scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
+        if _IMPERVA_FRAME_RE.search(low):
+            return Block("imperva", "challenge", retry_after=retry_after)
+        return _script_check(low, retry_after)
+    if scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
         block = _cloudflare_body_block(low, status, headers, retry_after)
         if block is None:
             block = _vendor_body_block(low, status, retry_after)
@@ -146,6 +153,11 @@ def _content_form(content_type: str) -> str:
     if media == "application/json" or media.endswith("+json"):
         return "json"
     return "other"
+
+
+def _length(response: Response) -> int:
+    """Return about how long the body is."""
+    return len(response.text or response.content)
 
 
 def _body_prefix(response: Response) -> str:
@@ -202,6 +214,18 @@ def _kasada_header_block(
     return Block("kasada", "challenge", retry_after=retry_after)
 
 
+def _google_block(response: Response, retry_after: float | None) -> Block | None:
+    """Detect Google's captcha, and the page it sends instead of results to run its script."""
+    place = _GOOGLE_RE.match(response.url.lower())
+    if place is None:
+        return None
+    if place.group(1) == "sorry/":
+        return Block("google", "captcha", retry_after=retry_after)
+    if "/httpservice/retry/enablejs" in response.text and "<h3" not in response.text:
+        return Block("google", "challenge", retry_after=retry_after)
+    return None
+
+
 def _cf_code_block(code: str, retry_after: float | None) -> Block:
     """Build the Cloudflare block for a known 10xx error code."""
     return Block("cloudflare", _CF_CODE_KINDS[code], code=code, retry_after=retry_after)
@@ -226,16 +250,21 @@ def _challenge_block(low: str, retry_after: float | None) -> Block:
 
 
 def _is_open_challenge(low: str) -> bool:
-    """True for a challenge that grew large in a browser; an article only names its parts."""
+    """True for a challenge a browser shows; an article only names its parts."""
     return "_cf_chl_opt" in low and "/cdn-cgi/challenge-platform/h/" in low
+
+
+def _asks_for_a_human(low: str) -> bool:
+    """True if the title is the one of a check."""
+    title = _title_text(low) or ""
+    return any(word in title for word in _HUMAN_CHECK_TITLES)
 
 
 def _is_open_captcha(low: str) -> bool:
     """True for a DataDome or PerimeterX check that grew large in a browser."""
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return True
-    title = _title_text(low) or ""
-    return "px-captcha" in low and any(word in title for word in _HUMAN_CHECK_TITLES)
+    return "px-captcha" in low and _asks_for_a_human(low)
 
 
 def _cloudflare_body_block(
@@ -245,13 +274,16 @@ def _cloudflare_body_block(
     retry_after: float | None,
 ) -> Block | None:
     """Detect Cloudflare challenge and error pages in the lowered body."""
-    if "_cf_chl_opt" in low:
+    if _is_open_challenge(low) or (status >= 400 and "_cf_chl_opt" in low):
         return _challenge_block(low, retry_after)
-    if _from_cloudflare(headers, low) and _cf_code_allowed(low, status, headers):
+    if not _from_cloudflare(headers, low):
+        return None
+    if _cf_code_allowed(low, status, headers):
         code = _cf_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
-    if "sorry, you have been blocked" in low:
+    named = status >= 400 or any(marker in low for marker in _CF_PAGE_MARKERS)
+    if named and "sorry, you have been blocked" in low:
         return Block("cloudflare", "denied", retry_after=retry_after)
     if status >= 400:
         title = _title_text(low)
@@ -284,13 +316,15 @@ def _cf_code_allowed(low: str, status: int, headers: dict[str, str]) -> bool:
 
 
 def _script_check(low: str, retry_after: float | None) -> Block | None:
-    """Detect the pages of AWS, Akamai and Kasada that hold nothing but their script."""
+    """Detect the pages of AWS, Akamai, Imperva and Kasada that only run their script."""
     if "awswafintegration" in low and "challenge-container" in low:
         return Block("aws_waf", "challenge", retry_after=retry_after)
     if "awswafcaptcha" in low and "captcha-container" in low:
         return Block("aws_waf", "captcha", retry_after=retry_after)
     if 'id="sec-if-cpt-container"' in low or "/_sec/verify?provider=interstitial" in low:
         return Block("akamai", "challenge", retry_after=retry_after)
+    if "pardon our interruption" in (_title_text(low) or ""):
+        return Block("imperva", "challenge", retry_after=retry_after)
     if "kpsdk" in low and _KASADA_SCRIPT_RE.search(low) and not _visible_text(low):
         return Block("kasada", "challenge", retry_after=retry_after)
     return None
@@ -308,7 +342,10 @@ def _vendor_body_block(low: str, status: int, retry_after: float | None) -> Bloc
     if bare or _IMPERVA_FRAME_RE.search(low):
         return Block("imperva", "challenge", retry_after=retry_after)
     for vendor, kind, needles in _SUBSTRING_RULES:
-        if any(needle in low for needle in needles):
+        if not any(needle in low for needle in needles):
+            continue
+        # A page about PerimeterX names its parts too.
+        if vendor != "perimeterx" or status >= 400 or _asks_for_a_human(low):
             return Block(vendor, kind, retry_after=retry_after)
     if "_pxappid" in low:
         title = _title_text(low)

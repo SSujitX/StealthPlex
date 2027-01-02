@@ -5,7 +5,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
-from StealthPlex.cookies import cookie_jar, parse_set_cookies
+from StealthPlex.cookies import cookie_jar, cookies_of_answer, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
     CONNECT_TIMEOUT,
@@ -48,7 +48,7 @@ def response_from_curl(
         content=content,
         text=content.decode(upstream.encoding or "utf-8", errors="replace"),
         url=str(upstream.url),
-        cookies={cookie.name: cookie.value for cookie in received},
+        cookies=cookies_of_answer(received, str(upstream.url)),
         engine=engine,
         handle=upstream,
         attempts=attempts,

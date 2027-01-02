@@ -19,7 +19,7 @@ class ScraplingProxy:
     __doc__ = PROXY_CLASS
 
     def __init__(self) -> None:
-        """Bind scrapling API; requires StealthPlex[scrapling]."""
+        """Bind the scrapling API; names a newer version has dropped are left out."""
         mod = _pkg()
         import scrapling.fetchers
         import scrapling.spiders
@@ -29,7 +29,6 @@ class ScraplingProxy:
         object.__setattr__(self, "Fetcher", mod.Fetcher)
         object.__setattr__(self, "StealthyFetcher", mod.StealthyFetcher)
         object.__setattr__(self, "fetcher", mod.StealthyFetcher)
-        object.__setattr__(self, "DynamicFetcher", mod.DynamicFetcher)
         object.__setattr__(self, "AsyncFetcher", mod.AsyncFetcher)
         object.__setattr__(self, "Selector", mod.Selector)
         object.__setattr__(self, "spiders", mod.spiders)
@@ -40,9 +39,9 @@ class ScraplingProxy:
         for name in (
             "FetcherSession",
             "StealthySession",
-            "DynamicSession",
             "AsyncStealthySession",
-            "AsyncDynamicSession",
+            "RemoteSession",
+            "AsyncRemoteSession",
         ):
             if hasattr(scrapling.fetchers, name):
                 object.__setattr__(self, name, getattr(scrapling.fetchers, name))

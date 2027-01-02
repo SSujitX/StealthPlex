@@ -77,7 +77,7 @@ def Fetch(
     - ``Fetch(engine="curl_cffi")`` — bind one upstream library's full API.
     - ``Fetch(fallback=["wreq", "seleniumbase"])`` — custom engine order.
 
-    ``proxy``, ``headless`` and ``browser_timeout`` belong to the client, not to ``engine=``.
+    All other settings belong to the client, not to ``engine=``.
     ``engine=`` and ``fallback=`` are mutually exclusive.
     """
     if engine is not None and fallback is not None:
@@ -91,6 +91,8 @@ def Fetch(
         )
     if proxy is not None or headless is not None:
         raise FetchConfigError("with engine=, pass proxy and headless to the engine's own calls")
+    if browser_timeout != 90.0 or not remember or progress is not None:
+        raise FetchConfigError("browser_timeout, remember and progress do not work with engine=")
     if engine not in _PROXIES:
         raise EngineNotImplemented(engine)
 
@@ -114,6 +116,8 @@ def AsyncFetch(
     progress: bool | None = None,
 ) -> AsyncFallbackClient:
     """Create the async twin of ``Fetch()``: ``page = await AsyncFetch().get(url)``."""
+    if isinstance(fallback, bool):
+        raise FetchConfigError("call AsyncFetch() for the default order or pass fallback=[...]")
     return AsyncFallbackClient(
         fallback=fallback, proxy=proxy, headless=headless, browser_timeout=browser_timeout,
         remember=remember, progress=progress,

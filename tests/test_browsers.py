@@ -501,7 +501,9 @@ def test_browser_that_starts_late_gets_another_try() -> None:
     for failures, good in ((0, True), (2, True), (9, False)):
         starts: list[int] = []
 
-        def chrome(_url: str, failures: int = failures, starts: list[int] = starts, **_: Any) -> str:
+        def chrome(
+            _url: str, failures: int = failures, starts: list[int] = starts, **_: Any
+        ) -> str:
             starts.append(1)
             if len(starts) <= failures:
                 raise IndexError("list index out of range")
@@ -806,12 +808,72 @@ def test_browser_waits_for_checks_of_other_companies() -> None:
     with mock.patch.object(seleniumbase_worker.time, "sleep"):
         end = time.monotonic() + 30
         assert wait_for_page(_Page(202, [check, check, "real"]), end, True) == "real"
-        normal = _Page(200, [shop])
-        assert wait_for_page(normal, end, True) == shop and normal.looks == 1
+        small = "<html><script src='/_Incapsula_Resource?x'></script><h1>Shop</h1></html>"
+        for page in (shop, small, "<title>A</title><p>It loads /a/ips.js</p>"):
+            normal = _Page(200, [page])
+            assert wait_for_page(normal, end, True) == page and normal.looks == 1, page[:80]
+        akamai = "<div id='sec-if-cpt-container'>Powered and protected by</div>"
+        bare = "<html><head><script src='/1/ips.js'></script></head><body></body></html>"
+        for page in (akamai, bare):
+            assert wait_for_page(_Page(200, [page, page, "real"]), end, True) == "real", page
         with mock.patch.object(seleniumbase_worker, "_OTHER_CHECKS_TIME", 0.1):
             began = time.monotonic()
             assert wait_for_page(_Page(403, [check]), end, True) == check
             assert time.monotonic() - began < 5
+        script = "<script>var dd={'rt':'%s','t':'%s','host':'geo.captcha-delivery.com'}</script>"
+        running, banned = script % ("i", "fe"), script % ("c", "bv")
+        assert wait_for_page(_Page(403, [running, "real"]), end, True) == "real"
+        assert wait_for_page(_Page(403, [banned, "real"]), end, True) == banned
+
+
+def test_perimeterx_button_is_held() -> None:
+    """PerimeterX's button is held down until the page opens, twice at most."""
+    captcha = "<title>Denied</title><div id='px-captcha'><iframe></iframe></div>"
+
+    class _Page:
+        def __init__(self, opens_after: int) -> None:
+            self.opens_after, self.mouse = opens_after, list[Any]()
+            self.loop, self.page = self, self
+
+        def evaluate(self, script: str) -> Any:
+            if script == seleniumbase_worker._BUTTON_JS:
+                return "[100, 200, 600, 100]"
+            return 403 if "responseStatus" in script else 100.5
+
+        def get_page_source(self) -> str:
+            holds = sum(event["type"] == "mouseReleased" for event in self.mouse)
+            return "real" if holds >= self.opens_after else captcha
+
+        def send(self, command: Any) -> None:
+            self.mouse.append(next(command)["params"])
+
+        def run_until_complete(self, _sent: None) -> None:
+            pass
+
+    worker, clock = seleniumbase_worker, [1000.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    with (
+        mock.patch.object(worker.time, "sleep", sleep),
+        mock.patch.object(worker.time, "monotonic", lambda: clock[0]),
+    ):
+        for opens_after, solve, holds, result in (
+            (1, True, 1, "real"), (2, True, 2, "real"), (3, True, 2, captcha),
+            (1, False, 0, captcha),
+        ):
+            page, began = _Page(opens_after), clock[0]
+            assert worker._wait_for_page(page, clock[0] + 60, solve) == result
+            kinds = [event["type"] for event in page.mouse]
+            assert kinds.count("mousePressed") == kinds.count("mouseReleased") == holds
+            assert clock[0] - began < 30, "a captcha that does not open must not take for ever"
+            for event in page.mouse:
+                if event["type"] == "mousePressed":
+                    # A button at the left of its box and one in the middle both hold this point.
+                    assert 280 <= event["x"] <= 370 and 240 <= event["y"] <= 260, event
+        short = _Page(1)
+        assert worker._wait_for_page(short, clock[0] + 3, True) == captcha and not short.mouse
 
 
 def test_scrapling_starts_the_preferred_browser() -> None:

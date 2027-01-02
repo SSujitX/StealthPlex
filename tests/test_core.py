@@ -7,7 +7,8 @@ from unittest import mock
 
 import StealthPlex.factory as factory
 import StealthPlex.fallback as fallback
-from StealthPlex import Fetch
+from StealthPlex import AsyncFetch, Fetch
+from StealthPlex.engines.registry import installed_engine_ids
 from StealthPlex.exceptions import EngineUnavailable, FetchConfigError
 from StealthPlex.fallback import should_escalate
 from StealthPlex.fallback_client import FallbackClient
@@ -47,6 +48,24 @@ def test_boolean_fallback_error() -> None:
         assert "Fetch()" in str(exc)
     else:
         raise AssertionError("fallback=True should raise FetchConfigError")
+    for wrong in (
+        lambda: AsyncFetch(fallback=True),
+        lambda: Fetch(engine="curl_cffi", browser_timeout=10.0),
+        lambda: Fetch(engine="curl_cffi", remember=False),
+        lambda: Fetch(engine="curl_cffi", progress=False),
+    ):
+        try:
+            wrong()
+        except FetchConfigError:
+            continue
+        raise AssertionError("a setting without effect should raise FetchConfigError")
+
+
+def test_every_installed_engine_can_be_bound() -> None:
+    """Fetch(engine=...) works with the installed version of every engine."""
+    for engine in installed_engine_ids():
+        handle = Fetch(engine=engine)
+        assert handle.id == engine and handle.installed(), engine
 
 
 class _MissingCurlCffiProxy:
@@ -120,6 +139,7 @@ def main() -> None:
     """Run core checks that do not require engine extras."""
     test_default_fetch()
     test_boolean_fallback_error()
+    test_every_installed_engine_can_be_bound()
     test_missing_extra_error()
     test_block_heuristic_ignores_normal_pages()
     test_block_heuristic_keeps_specific_signals()

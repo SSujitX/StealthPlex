@@ -64,7 +64,7 @@ def _wait_for_page(page: Any, deadline: float, solve: bool) -> str:
             with suppress(Exception):
                 _click_checkbox(page)
             next_click = time.monotonic() + 4.0
-        page.wait_for_timeout(400)
+        page.wait_for_timeout(150)
 
 
 def _run(job: dict[str, Any]) -> dict[str, Any]:

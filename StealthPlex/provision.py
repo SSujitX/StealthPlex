@@ -50,6 +50,13 @@ RENEW_AFTER_SECONDS = 21 * 24 * 60 * 60
 RETRY_RENEW_AFTER_SECONDS = 24 * 60 * 60
 STALL_TIMEOUT = 30.0
 MAX_DOWNLOAD_ATTEMPTS = 3
+# The whole download, for a connection that never quite stalls.
+DOWNLOAD_LIMIT = 30 * 60.0
+# A package manager that waits for something or hangs.
+_INSTALL_LIMIT = 15 * 60.0
+_LOOK_UP_LIMIT = 60.0
+# The server has a problem of its own, so another try may help.
+_TRY_AGAIN_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 CHUNK_SIZE = 65_536
 
 _NO_DOWNLOAD_VALUES = frozenset({"1", "true", "yes"})
@@ -433,7 +440,8 @@ def _read_copy(entry: Path) -> _ManagedCopy | None:
     if not parse_version_tuple(version):
         return None
     program = entry / PurePosixPath(rel_program)
-    if not program.is_file():
+    # A power failure can leave empty files behind.
+    if not program.is_file() or not program.stat().st_size:
         return None
     if os.name != "nt" and not os.access(program, os.X_OK):
         return None
@@ -670,6 +678,7 @@ def _resolve_release(
     for ver in _iter_candidate_versions(
         spec, releases_base, versions_base, notes_url, timeout
     ):
+        _stop_if_cancelled()
         saw_any = True
         asset = spec.asset_name(ver)
         sha_url = f"{releases_base.rstrip('/')}/download/v{ver}/{asset}.sha256"
@@ -719,6 +728,18 @@ def _download_with_resume(
     expected_total: int | None = None
     reported_bytes = 0
     last_error: Exception | None = None
+    give_up = time.monotonic() + DOWNLOAD_LIMIT
+    host = _host_label(url)
+
+    def _check_status(exc: urllib.error.HTTPError) -> None:
+        """Raise unless the same request may work a moment later."""
+        if exc.code not in _TRY_AGAIN_STATUS:
+            raise FetchError(f"download failed with HTTP {exc.code} from {host}") from None
+
+    def _pause() -> None:
+        """Wait before the next attempt, if there is one."""
+        if attempt <= max_attempts:
+            time.sleep(min(0.5 * attempt, timeout / 4))
 
     def _open_attempt(offset: int) -> tuple[Any, str, int, int | None]:
         """Open one HTTP stream starting at offset when resuming."""
@@ -738,15 +759,14 @@ def _download_with_resume(
     attempt = 1
     try:
         resp, mode, offset, total = _open_attempt(0)
-    except urllib.error.HTTPError as exc:
-        raise FetchError(f"download failed with HTTP {exc.code} from {_host_label(url)}") from None
     except (OSError, TimeoutError, http.client.HTTPException) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            _check_status(exc)
         resp = None
         mode, offset, total = "wb", 0, None
         last_error = exc
         attempt = 2
-        if attempt <= max_attempts:
-            time.sleep(min(0.25, timeout / 4))
+        _pause()
 
     expected_total = total
     with messages.download(label, expected_total) as advance:
@@ -765,14 +785,15 @@ def _download_with_resume(
                         last_error = exc
                         attempt += 1
                         continue
-                    raise FetchError(
-                        f"download failed with HTTP {exc.code} from {_host_label(url)}"
-                    ) from None
+                    _check_status(exc)
+                    last_error = exc
+                    attempt += 1
+                    _pause()
+                    continue
                 except (OSError, TimeoutError, http.client.HTTPException) as exc:
                     last_error = exc
                     attempt += 1
-                    if attempt <= max_attempts:
-                        time.sleep(min(0.25, timeout / 4))
+                    _pause()
                     continue
 
             written = offset
@@ -783,6 +804,8 @@ def _download_with_resume(
                         if not chunk:
                             break
                         _stop_if_cancelled()
+                        if time.monotonic() > give_up:
+                            raise FetchError(f"the download from {host} is too slow")
                         fh.write(chunk)
                         written += len(chunk)
                         if written > reported_bytes:
@@ -793,8 +816,7 @@ def _download_with_resume(
                 last_error = exc
                 resp = None
                 attempt += 1
-                if attempt <= max_attempts:
-                    time.sleep(min(0.25, timeout / 4))
+                _pause()
                 continue
 
             if expected_total is not None and written < expected_total:
@@ -803,16 +825,14 @@ def _download_with_resume(
                 )
                 resp = None
                 attempt += 1
-                if attempt <= max_attempts:
-                    time.sleep(min(0.25, timeout / 4))
+                _pause()
                 continue
             return
 
-    dest.unlink(missing_ok=True)
-    reason = str(last_error) if last_error is not None else "connection failed"
-    raise FetchError(
-        f"download failed from {_host_label(url)} after {max_attempts} attempts: {reason}"
-    )
+        # Raised in here, so that the message does not end with a tick.
+        dest.unlink(missing_ok=True)
+        reason = str(last_error) if last_error is not None else "connection failed"
+        raise FetchError(f"download failed from {host} after {max_attempts} attempts: {reason}")
 
 
 def _sha256_file(path: Path) -> str:
@@ -823,6 +843,7 @@ def _sha256_file(path: Path) -> str:
             chunk = fh.read(CHUNK_SIZE)
             if not chunk:
                 break
+            _stop_if_cancelled()
             digest.update(chunk)
     return digest.hexdigest().lower()
 
@@ -880,6 +901,7 @@ def _unpack_zip(zip_path: Path, dest_dir: Path, program_relpath: str) -> None:
             parts = PurePosixPath(norm).parts
             if not parts:
                 continue
+            _stop_if_cancelled()
             target = dest_dir / PurePosixPath(*parts)
             unix_mode = (info.external_attr >> 16) & 0o177777
             file_type = unix_mode & 0o170000
@@ -977,22 +999,29 @@ def _is_copy_running(copy: _ManagedCopy) -> bool:
                 if not entry.name.isdigit():
                     continue
                 with suppress(OSError):
-                    exe = os.readlink(f"{entry.path}/exe")
+                    try:
+                        exe = os.readlink(f"{entry.path}/exe")
+                    except OSError:
+                        # Only the command line of another user's process is readable.
+                        line = Path(entry.path, "cmdline").read_bytes()
+                        exe = line.partition(b"\0")[0].decode("utf-8", errors="replace")
                     if exe == prefix or exe.startswith(prefix + "/"):
                         return True
         return False
 
     if sys.platform == "darwin":
         prefix = str(copy.directory.resolve())
-        with suppress(OSError):
+        try:
             proc = subprocess.run(
-                ["ps", "-ax", "-o", "command="],
+                ["ps", "-axww", "-o", "command="],
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=_LOOK_UP_LIMIT,
             )
-            if proc.returncode == 0 and prefix in proc.stdout:
-                return True
+        except (OSError, subprocess.SubprocessError):
+            return True
+        return f"{prefix}/" in proc.stdout
     return False
 
 
@@ -1254,8 +1283,10 @@ def _package_exists(pkg_manager: str, package: str) -> bool | None:
     if not cmd or shutil.which(cmd[0]) is None:
         return None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    except OSError:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, check=False, timeout=_LOOK_UP_LIMIT
+        )
+    except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode == 0 and proc.stdout.strip():
         return True
@@ -1366,6 +1397,14 @@ def _linux_install_command_text(pkg_manager: str | None, parts: Sequence[str]) -
     return f"install the required system packages: {joined}"
 
 
+def _run_installer(cmd: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+    """Run a package manager to its end; stopping it halfway would leave a broken system."""
+    return subprocess.run(
+        cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+        timeout=_INSTALL_LIMIT, **options,
+    )
+
+
 def install_linux_parts(parts: Sequence[str], messages: Messages | None = None) -> None:
     """Install missing Linux packages as root, or raise EngineUnavailable with exact command."""
     items = [p for p in parts if p]
@@ -1402,25 +1441,23 @@ def install_linux_parts(parts: Sequence[str], messages: Messages | None = None) 
             env["DEBIAN_FRONTEND"] = "noninteractive"
             # One broken source of the user must not stop the rest, so the result is ignored.
             update = ["apt-get", "update"]
-            subprocess.run(update, env=env, capture_output=True, text=True, check=False)
+            _run_installer(update, env=env)
             resolved = [
                 _pick_package("apt", _APT_T64_MAP[p]) if p in _APT_T64_MAP else p
                 for p in items
             ]
             cmd = ["apt-get", "install", "-y", "--no-install-recommends", *resolved]
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+            res = _run_installer(cmd, env=env)
         elif pkg_manager == "dnf":
-            cmd = ["dnf", "install", "-y", *items]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            res = _run_installer(["dnf", "install", "-y", *items])
         elif pkg_manager == "yum":
-            cmd = ["yum", "install", "-y", *items]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            res = _run_installer(["yum", "install", "-y", *items])
         elif pkg_manager == "pacman":
-            cmd = ["pacman", "-Sy", "--noconfirm", *items]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            res = _run_installer(["pacman", "-Sy", "--noconfirm", *items])
         else:
-            cmd = ["zypper", "--non-interactive", "install", "--no-recommends", *items]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            res = _run_installer(
+                ["zypper", "--non-interactive", "install", "--no-recommends", *items]
+            )
 
         if res.returncode != 0:
             detail = (res.stderr or res.stdout or "").strip()[-400:]

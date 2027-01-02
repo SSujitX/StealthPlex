@@ -201,6 +201,9 @@ def test_requires_python_too_high() -> None:
     assert not module._allows_all_supported("<3.14", ">=3.11")
     assert module._allows_all_supported(">=3.9,<4", ">=3.11")
     assert module._allows_all_supported(">=3.10,<3.15", ">=3.11")
+    assert module._allows_all_supported(">=3.8, !=3.0.*, !=3.1.*, !=3.9.7", ">=3.11")
+    assert not module._allows_all_supported(">=3.8, !=3.12.*", ">=3.11")
+    assert not module._allows_all_supported(">=3.11.5", ">=3.11")
 
 
 def test_version_compare_46010() -> None:
@@ -219,6 +222,15 @@ def test_version_compare_46010() -> None:
     text, changes = _one_engine(name="seleniumbase", current="4.60.10", payload=older)
     assert changes == []
     assert '"seleniumbase>=4.60.10"' in text
+
+
+def test_update_after_a_post_release() -> None:
+    """A bound with .post1 is raised again when the next version comes."""
+    payload = _payload({"0.18.1.post1": [_file()]})
+    text, changes = _one_engine(payload=payload)
+    assert changes == [("curl-cffi", "0.18.0", "0.18.1.post1")] and "0.18.1.post1" in text
+    text, changes = _one_engine(current="0.18.1.post1", payload=_payload(newest="0.19.0"))
+    assert changes == [("curl-cffi", "0.18.1.post1", "0.19.0")] and '>=0.19.0"' in text
 
 
 def test_nothing_new_keeps_file() -> None:

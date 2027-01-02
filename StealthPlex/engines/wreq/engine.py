@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
-from StealthPlex.cookies import parse_set_cookies
+from StealthPlex.browsers import with_params
+from StealthPlex.cookies import cookies_of_answer, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
     CONNECT_TIMEOUT,
@@ -64,7 +65,7 @@ def response_from_wreq(
         content=content,
         text=text,
         url=str(upstream.url),
-        cookies={cookie.name: cookie.value for cookie in received},
+        cookies=cookies_of_answer(received, str(upstream.url)),
         engine=engine,
         handle=upstream,
         attempts=attempts,
@@ -145,8 +146,6 @@ def _call(
     if data is not None:
         form = isinstance(data, (dict, list, tuple))
         req_kwargs["form" if form else "body"] = data
-    if params is not None:
-        req_kwargs["query"] = params
     seconds = HTTP_TIMEOUT if timeout is None else timeout
     req_kwargs["timeout"] = datetime.timedelta(seconds=seconds)
     jar = Jar()
@@ -161,7 +160,9 @@ def _call(
     for name, value in (cookies or {}).items():
         jar.add(WreqCookie(str(name), str(value), path="/"), url)
     req_kwargs["cookie_provider"] = jar
-    return _Call(getattr(Method, method.upper()), url, req_kwargs, hops, on_the_way)
+    # The "query" of wreq would replace the parameters that are in the URL already.
+    target = with_params(url, params)
+    return _Call(getattr(Method, method.upper()), target, req_kwargs, hops, on_the_way)
 
 
 def _client_options() -> dict[str, Any]:
@@ -232,3 +233,14 @@ class WreqEngine:
         return response_from_wreq(
             upstream, attempts=(self.id,), on_the_way=call.on_the_way, body=body
         )
+
+    def close(self) -> None:
+        """Close both clients."""
+        for client in (self._client, self._async_client):
+            if client is not None:
+                client.close()
+        self._client = self._async_client = None
+
+    async def aclose(self) -> None:
+        """Close both clients."""
+        self.close()
