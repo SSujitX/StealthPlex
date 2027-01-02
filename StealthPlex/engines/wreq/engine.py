@@ -8,7 +8,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from StealthPlex.browsers import with_params
-from StealthPlex.chrome import as_chrome
+from StealthPlex.chrome import as_chrome, header_order, whole_request
 from StealthPlex.cookies import cookies_of_answer, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
@@ -134,14 +134,23 @@ def _call(
 
     rule = Redirects.custom(next_hop) if follow else Redirects.none()
     req_kwargs.setdefault("redirect", rule)
-    if identity is not None:
+    if identity is not None and identity.family != "chrome":
         req_kwargs.setdefault("emulation", _latest_wreq_emulation(identity.family))
+    # The client is a Chrome by itself; naming one again would bring its headers back.
+    is_chrome = "emulation" not in req_kwargs
+    if identity is not None:
         headers = merge_identity(headers, identity)
-    elif "emulation" not in req_kwargs:
+    elif is_chrome:
         headers = as_chrome(headers)
+    if is_chrome:
+        req_kwargs.setdefault("orig_headers", header_order(headers))
     if headers is not None:
-        # wreq cannot take away a header of its browser profile.
-        req_kwargs["headers"] = {k: v for k, v in headers.items() if v is not None}
+        sent = {k: v for k, v in headers.items() if v is not None}
+        if is_chrome and len(sent) < len(headers):
+            # wreq cannot take away one header of its browser profile, only all of them.
+            req_kwargs["default_headers"] = False
+            sent = whole_request(headers)
+        req_kwargs["headers"] = sent
     if proxy is not None:
         req_kwargs["proxy"] = Proxy.all(proxy)
     if json is not None:

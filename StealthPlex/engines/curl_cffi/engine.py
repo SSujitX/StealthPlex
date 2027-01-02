@@ -5,7 +5,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
-from StealthPlex.chrome import as_chrome
+from StealthPlex.chrome import as_chrome, header_order
 from StealthPlex.cookies import cookie_jar, cookies_of_answer, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
@@ -96,7 +96,13 @@ def _arguments(
         kwargs.setdefault("impersonate", identity.family)
         headers = merge_identity(headers, identity)
     elif "impersonate" not in kwargs:
+        kwargs["impersonate"] = "chrome"
         headers = as_chrome(headers)
+    if url[:7].lower() == "http://":
+        # curl would offer HTTP/2 here with two headers that no browser sends.
+        kwargs.setdefault("http_version", "v2tls")
+    if kwargs.get("impersonate") == "chrome":
+        kwargs.setdefault("extra_fp", {"header_order": ",".join(header_order(headers))})
     if proxy is not None:
         kwargs["proxy"] = proxy
     return {

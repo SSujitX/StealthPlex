@@ -1174,6 +1174,54 @@ def test_cloudscraper_threads() -> None:
         server.shutdown()
 
 
+def test_headers_come_in_the_order_of_chrome() -> None:
+    """Both HTTP engines send what Chrome sends, in its order, and nothing of their own."""
+    brands = "sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform upgrade-insecure-requests x-own"
+    sent = "sec-fetch-site sec-fetch-mode sec-fetch-user sec-fetch-dest"
+    end = "accept-encoding accept-language cookie"
+    page = f"host {brands} user-agent accept {sent} {end}"
+    form = f"host content-length {brands} content-type user-agent origin accept {sent}"
+    form += f" referer {end}"
+    api = (
+        "host content-length sec-ch-ua-platform x-own user-agent sec-ch-ua content-type "
+        "sec-ch-ua-mobile accept origin sec-fetch-site sec-fetch-mode sec-fetch-dest referer "
+        + end
+    )
+    hints = {"sec-ch-ua": '"Brave";v="1"', "sec-ch-ua-mobile": "?0", "sec-ch-ua-platform": '"A"'}
+    passed = Identity(CHROME.user_agent, hints)
+    for name in ("curl_cffi", "wreq"):
+        if not is_importable(name):
+            print(f"  skipped {name}: not installed")
+            continue
+        engine = create_engine(name)
+        for method, expected, identity, body in (
+            ("GET", page, None, {}), ("POST", form, None, {"data": {"a": "1"}}),
+            ("POST", api, None, {"json": {"a": 1}}), ("POST", api, passed, {"json": {"a": 1}}),
+        ):
+            seen, listener = list[bytes](), socket.create_server(("127.0.0.1", 0))
+
+            def answer(listener: socket.socket = listener, seen: list[bytes] = seen) -> None:
+                client, _ = listener.accept()
+                with client:
+                    seen.append(client.recv(65536))
+                    client.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+
+            with listener:
+                thread = threading.Thread(target=answer, daemon=True)
+                thread.start()
+                url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+                headers = natural_headers(method, url, {"X-Own": "1"}, json=body.get("json"))
+                engine.request(
+                    method, url, headers=headers, cookies={"c": "1"}, identity=identity, **body
+                )
+                thread.join(5)
+            lines = seen[0].split(b"\r\n\r\n")[0].decode().lower().splitlines()[1:]
+            # wreq sends one header more on a connection without HTTP/2.
+            got = [line.split(":")[0] for line in lines if not line.startswith("priority:")]
+            assert " ".join(got) == expected, (name, method, got)
+        engine.close()
+
+
 def test_real_http_engines() -> None:
     """Real HTTP engines keep cookies on their own site and send the pass identity."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
