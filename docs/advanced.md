@@ -13,7 +13,8 @@ fetch = Fetch(fallback=["wreq", "seleniumbase"])  # only these two, in this orde
 ```
 
 Normal order: `curl_cffi`, `wreq`, `seleniumbase`, `scrapling`, `camoucat`. The first two send
-fast requests, the others are browsers and only start when a site asks for one.
+fast requests, the others are browsers and only start when a site asks for one. `scrapling` is
+left out on Linux servers and where Chrome is missing, because it never passed there.
 
 ## The engines
 
@@ -30,7 +31,7 @@ The first four come with every install. The other two need one command:
 
 ```bash
 python -m StealthPlex install camoucat   # own environment, needs 6.5 GB of free space
-pip install "StealthPlex[cloudscraper]"
+uv add "StealthPlex[cloudscraper]"        # or: pip install "StealthPlex[cloudscraper]"
 ```
 
 ## The full API of one engine

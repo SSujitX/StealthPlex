@@ -11,7 +11,7 @@
 **Ask for a page and get it, also when the site is protected by Cloudflare or another bot check.**
 
 ```bash
-pip install StealthPlex
+uv add StealthPlex    # or: pip install StealthPlex
 ```
 
 ```python
@@ -115,7 +115,8 @@ In an image, do the setup while building, so that no request has to wait for it:
 
 ```dockerfile
 FROM python:3.13-slim
-RUN pip install StealthPlex && python -m StealthPlex install
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/
+RUN uv pip install --system StealthPlex && python -m StealthPlex install
 ```
 
 Alpine Linux cannot run the browser. Use a Debian or Ubuntu image.
@@ -136,7 +137,7 @@ Alpine Linux cannot run the browser. Use a Debian or Ubuntu image.
   day, and a new version comes out when one of them has an update:
 
 ```bash
-pip install --upgrade StealthPlex
+uv lock --upgrade-package StealthPlex && uv sync    # or: pip install --upgrade StealthPlex
 ```
 
 ## Inside
