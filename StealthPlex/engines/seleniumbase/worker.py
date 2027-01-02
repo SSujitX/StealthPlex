@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -22,6 +23,7 @@ _OTHER_CHECKS = (
     "_incapsula_resource",
     "sec-if-cpt-container",
     "/_sec/verify?provider=interstitial",
+    "<title>pardon our interruption",
     "/ips.js",
     "kpsdk",
     "px-captcha",
@@ -30,7 +32,23 @@ _OTHER_CHECKS_TIME = 12.0
 # DataDome says with it that the address is banned: no browser has ever passed then.
 _BANNED_RE = re.compile(r"""['"]t['"]\s*:\s*['"]bv['"]""")
 # A page that holds one of these is a check, whatever its status is.
-_SURE_CHECKS = ("sec-if-cpt-container", "/_sec/verify?provider=interstitial")
+_SURE_CHECKS = (
+    "sec-if-cpt-container",
+    "/_sec/verify?provider=interstitial",
+    "<title>pardon our interruption",
+)
+# A site may have checks of two companies, one after the other.
+_MOST_CHECKS = 3
+# PerimeterX wants its button held down: how long, try by try.
+_HOLD_SECONDS = (4.0, 9.0)
+# After the button is released the page loads within three seconds.
+_AFTER_HOLD = 5.0
+_BUTTON_JS = (
+    "(() => { const box = document.querySelector('#px-captcha');"
+    " if (!box || !box.querySelector('iframe')) return '';"
+    " box.scrollIntoView({block: 'center'}); const r = box.getBoundingClientRect();"
+    " return r.height < 40 ? '' : JSON.stringify([r.x, r.y, r.width, r.height]); })()"
+)
 _HIDDEN_RE = re.compile(r"<(head|title|style|script|noscript)\b.*?</\1\s*>", re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]*>")
 _SMALL_PAGE = 15_000
@@ -101,11 +119,53 @@ def _is_other_check(sb: Any, source: str) -> bool:
     return len(source) <= _SMALL_PAGE and not _TAG_RE.sub("", _HIDDEN_RE.sub("", low)).strip()
 
 
+def _hold_button(sb: Any, seconds: float) -> bool:
+    """Hold PerimeterX's button down with a hand that is never quite still."""
+    from mycdp import input_
+
+    found = sb.evaluate(_BUTTON_JS)
+    if not found:
+        return False
+
+    def mouse(kind: str, x: float, y: float, *, down: bool = False) -> None:
+        """Send one event of the mouse to the page."""
+        moved = kind == "mouseMoved"
+        event = input_.dispatch_mouse_event(
+            kind, x=x, y=y, buttons=int(down), click_count=int(not moved),
+            button=None if moved and not down else input_.MouseButton.LEFT,
+        )
+        sb.loop.run_until_complete(sb.page.send(event))
+
+    left, top, width, height = json.loads(found)
+    # The button is at the left or in the middle of its box.
+    x, y = left + width * random.uniform(0.3, 0.45), top + height * random.uniform(0.4, 0.6)
+    start_x, start_y, steps = random.uniform(40, 300), random.uniform(40, 200), 18
+    for step in range(1, steps + 1):
+        part = step / steps
+        part *= part * (3 - 2 * part)
+        shake = random.uniform(-1.5, 1.5) if step < steps else 0.0
+        mouse("mouseMoved", start_x + (x - start_x) * part, start_y + (y - start_y) * part + shake)
+        time.sleep(random.uniform(0.008, 0.025))
+    time.sleep(random.uniform(0.1, 0.2))
+    mouse("mousePressed", x, y, down=True)
+    try:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            time.sleep(random.uniform(0.1, 0.3))
+            mouse(
+                "mouseMoved", x + random.uniform(-0.6, 0.6), y + random.uniform(-0.6, 0.6),
+                down=True,
+            )
+    finally:
+        mouse("mouseReleased", x, y)
+    return True
+
+
 def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
     """Return the page source once the challenge is gone or time is up."""
-    next_click = time.monotonic() + 2.0
-    others_end = min(deadline, time.monotonic() + _OTHER_CHECKS_TIME)
-    source = ""
+    next_click = next_hold = time.monotonic() + 2.0
+    others_end, checks = deadline, set[float]()
+    holds, source = list(_HOLD_SECONDS), ""
     while True:
         with suppress(Exception):
             opened = sb.evaluate(_DOCUMENT_JS)
@@ -113,8 +173,19 @@ def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
             # A passed check loads the next page, maybe just while its source is read.
             whole = isinstance(opened, (int, float)) and opened > 0
             if whole and not _is_challenge(source) and sb.evaluate(_DOCUMENT_JS) == opened:
-                if time.monotonic() >= others_end or not _is_other_check(sb, source):
+                if not _is_other_check(sb, source):
                     return source
+                if opened not in checks and len(checks) < _MOST_CHECKS:
+                    checks.add(opened)
+                    others_end = time.monotonic() + _OTHER_CHECKS_TIME
+                if time.monotonic() >= others_end:
+                    return source
+                hold = solve and holds and "px-captcha" in source
+                if hold and next_hold <= time.monotonic() < deadline - holds[0]:
+                    if _hold_button(sb, holds[0]):
+                        del holds[0]
+                        others_end = next_hold = time.monotonic() + _AFTER_HOLD
+                        others_end += 3.0 if holds else 0.0
         if time.monotonic() >= deadline:
             return source
         if solve and _is_challenge(source) and time.monotonic() >= next_click:

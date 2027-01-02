@@ -826,6 +826,56 @@ def test_browser_waits_for_checks_of_other_companies() -> None:
         assert wait_for_page(_Page(403, [banned, "real"]), end, True) == banned
 
 
+def test_perimeterx_button_is_held() -> None:
+    """PerimeterX's button is held down until the page opens, twice at most."""
+    captcha = "<title>Denied</title><div id='px-captcha'><iframe></iframe></div>"
+
+    class _Page:
+        def __init__(self, opens_after: int) -> None:
+            self.opens_after, self.mouse = opens_after, list[Any]()
+            self.loop, self.page = self, self
+
+        def evaluate(self, script: str) -> Any:
+            if script == seleniumbase_worker._BUTTON_JS:
+                return "[100, 200, 600, 100]"
+            return 403 if "responseStatus" in script else 100.5
+
+        def get_page_source(self) -> str:
+            holds = sum(event["type"] == "mouseReleased" for event in self.mouse)
+            return "real" if holds >= self.opens_after else captcha
+
+        def send(self, command: Any) -> None:
+            self.mouse.append(next(command)["params"])
+
+        def run_until_complete(self, _sent: None) -> None:
+            pass
+
+    worker, clock = seleniumbase_worker, [1000.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    with (
+        mock.patch.object(worker.time, "sleep", sleep),
+        mock.patch.object(worker.time, "monotonic", lambda: clock[0]),
+    ):
+        for opens_after, solve, holds, result in (
+            (1, True, 1, "real"), (2, True, 2, "real"), (3, True, 2, captcha),
+            (1, False, 0, captcha),
+        ):
+            page, began = _Page(opens_after), clock[0]
+            assert worker._wait_for_page(page, clock[0] + 60, solve) == result
+            kinds = [event["type"] for event in page.mouse]
+            assert kinds.count("mousePressed") == kinds.count("mouseReleased") == holds
+            assert clock[0] - began < 30, "a captcha that does not open must not take for ever"
+            for event in page.mouse:
+                if event["type"] == "mousePressed":
+                    # A button at the left of its box and one in the middle both hold this point.
+                    assert 280 <= event["x"] <= 370 and 240 <= event["y"] <= 260, event
+        short = _Page(1)
+        assert worker._wait_for_page(short, clock[0] + 3, True) == captcha and not short.mouse
+
+
 def test_scrapling_starts_the_preferred_browser() -> None:
     """Scrapling opens Chrome, Brave only without one, and else its own Chromium."""
     with tempfile.TemporaryDirectory() as tmp:
