@@ -10,6 +10,7 @@
 # "current" publishes the version of pyproject.toml as it is.
 # Stopped after step 3: choose the tag under "Use workflow from" and bump = current.
 # Pushing a tag vX.Y.Z by hand publishes that version.
+# engines.yml starts it too, with bump = patch, after newer engines have passed all tests.
 
 name: Release
 run-name: Release (${{ inputs.bump || github.ref_name }}${{ inputs.dry_run && ', dry run' || '' }})
@@ -31,6 +32,10 @@ on:
         description: Only try it, publish nothing
         type: boolean
         default: false
+      tested:
+        description: Skip the tests, because this commit has just passed them
+        type: boolean
+        default: false
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
@@ -42,17 +47,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  checks:
-    uses: ./.github/workflows/checks.yml
+  test:
+    name: Test
+    if: ${{ !inputs.tested }}
+    uses: ./.github/workflows/tests.yml
 
   publish:
     name: PyPI and GitHub Release
-    needs: checks
+    needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || inputs.tested) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
+      issues: write
     defaults:
       run:
         shell: bash
@@ -137,3 +146,13 @@ jobs:
           files: |
             dist/*.whl
             dist/*.tar.gz
+
+      # Nobody watches a release that the daily engine run has started.
+      - name: Open an issue if an automatic release failed
+        if: ${{ failure() && inputs.tested }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERSIONS: ${{ steps.version.outputs.version }}
+          DETAILS: "- the automatic release"
+        run: bash .github/scripts/notice.sh fail "Automatic release failed"

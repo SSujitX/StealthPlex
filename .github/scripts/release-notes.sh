@@ -9,7 +9,8 @@ version="${tag#v}"
 repo="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-SSujitX/StealthPlex}"
 
 commits="$(git log "${previous:+$previous..}HEAD" --no-merges \
-  --pretty=format:"- %s ([%h]($repo/commit/%H))" | grep -v "^- chore(release): " || true)"
+  --pretty=format:"- %s ([%h]($repo/commit/%H))" | grep -v "^- chore(release): " \
+  | sed -E 's/^- fix: newest engines \(([^)]*)\)/- fix: updated the engines to their newest versions: \1/' || true)"
 
 section() {
   local title="$1" types="$2" lines
@@ -35,7 +36,7 @@ cat <<END
 ### Install
 
 \`\`\`bash
-uv add "StealthPlex[all]==$version"    # or: pip install "StealthPlex[all]==$version"
+uv add "StealthPlex==$version"    # or: pip install "StealthPlex==$version"
 \`\`\`
 
 **PyPI:** https://pypi.org/project/StealthPlex/$version/

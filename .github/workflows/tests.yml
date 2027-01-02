@@ -1,0 +1,46 @@
+name: Tests
+
+# All tests, on one Linux and one Windows machine. Used by engines.yml and before a release.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test, normally the one of the caller
+        type: string
+        default: ""
+      live:
+        description: Also open public Cloudflare test pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11 3.14" }
+          - { os: windows-latest, python: "3.13" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Offline tests with the newest engines
+        run: bash .github/scripts/run-tests.sh offline ${{ matrix.python }}
+      # Nothing is prepared here: StealthPlex has to get its browser by itself.
+      - name: Public Cloudflare test pages
+        if: ${{ inputs.live && !cancelled() }}
+        run: bash .github/scripts/run-tests.sh live smart seleniumbase
+      - name: No browser process or file may stay behind
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/run-tests.sh leftovers

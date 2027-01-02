@@ -1,78 +1,126 @@
 name: Engines
 
-# Installs the newest version of every engine and checks that it still works.
-# The weekly run finds a broken engine update before users do.
+# Every day one small job looks for newer engines on PyPI. Only when there are some, and on
+# Mondays in any case, one Linux and one Windows machine run all tests. Newer engines that pass
+# are released as a patch version. A failure opens an issue, the next success closes it.
 on:
   schedule:
-    - cron: "23 5 * * 1"
+    - cron: "37 4 * * *"
   workflow_dispatch:
+    inputs:
+      release:
+        description: Release newer engines if they pass
+        type: boolean
+        default: true
   push:
     branches: ["feat/**"]
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: engines-${{ github.ref }}
-  cancel-in-progress: true
+  group: engines-${{ github.event_name == 'push' && github.ref || 'daily' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
 jobs:
-  checks:
-    uses: ./.github/workflows/checks.yml
-
-  server:
-    name: Server test, ${{ matrix.engine }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    # On GitHub's Linux machines Cloudflare lets Brave pass, but neither Chrome nor Camoucat.
-    continue-on-error: ${{ matrix.engine == 'camoucat' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-        engine: [smart, seleniumbase]
-        include:
-          - { os: ubuntu-latest, engine: camoucat }
-    defaults:
-      run:
-        shell: bash
+  look:
+    name: Look for newer engines
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      changed: ${{ steps.newest.outputs.changed }}
+      summary: ${{ steps.newest.outputs.summary }}
+      sha: ${{ steps.commit.outputs.sha }}
+      test: ${{ steps.test.outputs.test }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv venv --python 3.13
-      - name: Install the newest engines
-        run: uv pip install --upgrade ".[all]"
-      - name: Show the machine
-        run: |
-          uv pip list | grep -iE "curl|wreq|scrapling|seleniumbase|patchright"
-          df -h . | tail -1
-      - name: Install Brave and the screen
-        if: runner.os == 'Linux'
-        run: |
-          curl -fsS https://dl.brave.com/install.sh | sh
-          brave-browser --version
-          which Xvfb || sudo apt-get install -y xvfb
-          echo "DISPLAY=[$DISPLAY]"
-      - name: Install Camoucat in its own environment
-        if: matrix.engine == 'camoucat'
+        with:
+          enable-cache: false
+      - id: newest
+        run: uv run --no-project python .github/scripts/newest_engines.py | tee -a "$GITHUB_OUTPUT"
+      - name: Commit them to the branch bot/engines
+        id: commit
+        if: steps.newest.outputs.changed == 'true'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: uv run --no-sync python -m StealthPlex install camoucat
-      - run: uv run --no-sync python -m StealthPlex status
-      - name: Test on public Cloudflare test pages
-        run: uv run --no-sync python tests/test_server.py ${{ matrix.engine }}
-      - name: No browser process or file may stay behind
-        if: always()
+          SUMMARY: ${{ steps.newest.outputs.summary }}
         run: |
-          sleep 3
-          if [ "$RUNNER_OS" = Windows ]; then
-            folder=$(cygpath "$TEMP")
-            left=$(tasklist | grep -iE "chrome|brave|camoucat" || true)
+          uv lock --upgrade
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "fix: newest engines ($SUMMARY)"
+          git push --force origin HEAD:refs/heads/bot/engines
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Decide whether to test
+        id: test
+        env:
+          CHANGED: ${{ steps.newest.outputs.changed }}
+        run: |
+          if [ "$CHANGED" = true ] || [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$(date +%u)" = 1 ]
+          then echo "test=true" >> "$GITHUB_OUTPUT"; fi
+
+  test:
+    name: Test
+    needs: look
+    if: >-
+      !cancelled() && (needs.look.result == 'skipped' || needs.look.outputs.test == 'true')
+    uses: ./.github/workflows/tests.yml
+    with:
+      ref: ${{ needs.look.outputs.sha }}
+      live: true
+
+  finish:
+    name: Release or report
+    needs: [look, test]
+    if: >-
+      !cancelled() && needs.look.result != 'skipped' &&
+      (needs.look.result == 'failure' || needs.look.outputs.test == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LOOK: ${{ needs.look.result }}
+      TEST: ${{ needs.test.result }}
+      SHA: ${{ needs.look.outputs.sha }}
+      SUMMARY: ${{ needs.look.outputs.summary }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Move the default branch to the tested commit and release it
+        if: >-
+          env.TEST == 'success' && env.SHA != '' &&
+          (github.event_name == 'schedule' || inputs.release)
+        run: |
+          git fetch -q origin "$DEFAULT_BRANCH" "$SHA"
+          if git merge-base --is-ancestor "origin/$DEFAULT_BRANCH" "$SHA"; then
+            git push origin "$SHA:refs/heads/$DEFAULT_BRANCH"
+            gh workflow run pypi-publish.yml --ref "$DEFAULT_BRANCH" -f bump=patch -f tested=true
           else
-            folder=/tmp
-            left=$(ps -eo pid,ppid,etime,args | grep -iE "chrome|brave|camoucat|Xvfb" | grep -v grep || true)
+            echo "::warning::$DEFAULT_BRANCH moved meanwhile, the next run tries again"
           fi
-          files=$(ls -d "$folder"/{sp-,uc_,playwright,camoucat}* downloaded_files 2>/dev/null || true)
-          echo "processes: ${left:-none}" | cut -c1-300
-          echo "files: ${files:-none}"
-          [ -z "$left$files" ]
+      - name: Open or close the issue
+        if: ${{ !cancelled() }}
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERSIONS: ${{ needs.look.outputs.summary || 'no newer engines' }}
+          DETAILS: "- look: ${{ needs.look.result }}, test: ${{ needs.test.result }}"
+        run: |
+          result=fail
+          if [ "$LOOK" = success ] && [ "$TEST" = success ]; then result=pass; fi
+          bash .github/scripts/notice.sh "$result" "Engine tests failed" "All tests passed again."
