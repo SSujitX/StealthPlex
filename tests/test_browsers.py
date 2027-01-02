@@ -984,6 +984,9 @@ def test_datadome_slider_is_moved_to_its_end() -> None:
             assert set(page.asked) <= {worker._SLIDER_JS}
             pressed = None
             for event in page.mouse:
+                # A real mouse reports whole points, and a force while its button is down.
+                assert event["x"] == int(event["x"]) and event["y"] == int(event["y"]), event
+                assert event.get("force") == (0.5 if event["buttons"] else None), event
                 if event["type"] == "mousePressed":
                     pressed = event
                     assert 500 <= event["x"] <= 520 and 313 <= event["y"] <= 327, event
@@ -1200,7 +1203,7 @@ def test_seleniumbase_worker_describes_the_page() -> None:
         sb = _FakeSB(url)
         with (
             mock.patch.object(seleniumbase_worker, "_start_browser", return_value=sb),
-            mock.patch.object(seleniumbase_worker, "_refuse_downloads"),
+            mock.patch.object(seleniumbase_worker, "_prepare"),
             mock.patch.object(seleniumbase_worker, "_STARTED", time.monotonic()),
         ):
             try:
