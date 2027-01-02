@@ -103,6 +103,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Move the default branch to the tested commit and release it
+        id: release
         if: >-
           env.TEST == 'success' && env.SHA != '' &&
           (github.event_name == 'schedule' || inputs.release)
@@ -110,7 +111,8 @@ jobs:
           git fetch -q origin "$DEFAULT_BRANCH" "$SHA"
           if git merge-base --is-ancestor "origin/$DEFAULT_BRANCH" "$SHA"; then
             git push origin "$SHA:refs/heads/$DEFAULT_BRANCH"
-            gh workflow run pypi-publish.yml --ref "$DEFAULT_BRANCH" -f bump=patch -f tested=true
+            gh workflow run pypi-publish.yml --ref "$DEFAULT_BRANCH" -f bump=patch \
+              -f tested="$SHA"
           else
             echo "::warning::$DEFAULT_BRANCH moved meanwhile, the next run tries again"
           fi
@@ -119,8 +121,12 @@ jobs:
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERSIONS: ${{ needs.look.outputs.summary || 'no newer engines' }}
-          DETAILS: "- look: ${{ needs.look.result }}, test: ${{ needs.test.result }}"
+          RELEASE: ${{ steps.release.outcome }}
+          DETAILS: >-
+            - look: ${{ needs.look.result }}, test: ${{ needs.test.result }},
+            release: ${{ steps.release.outcome }}
         run: |
           result=fail
-          if [ "$LOOK" = success ] && [ "$TEST" = success ]; then result=pass; fi
+          if [ "$LOOK" = success ] && [ "$TEST" = success ] && [ "$RELEASE" != failure ]
+          then result=pass; fi
           bash .github/scripts/notice.sh "$result" "Engine tests failed" "All tests passed again."

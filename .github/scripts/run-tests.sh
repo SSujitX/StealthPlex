@@ -10,12 +10,13 @@ python_in() {
   if [[ "${RUNNER_OS:-}" == Windows ]]; then echo "$1/Scripts/python"; else echo "$1/bin/python"; fi
 }
 
-# Without network; the test files run side by side.
+# Without network; the test files run side by side. The engines are the ones a user would get
+# from PyPI today, not those of uv.lock.
 offline() {
   local failed=0 version python name
   local names=(core detect provision updates browsers camoucat "client sync" "client async")
   for version in "$@"; do
-    uv venv -q --clear --python "$version" .venv
+    uv venv -q --clear --python "$version" .venv || return 1
     uv pip install -q --upgrade . || return 1
     python="$(python_in .venv)"
     echo "Python $version: $(uv pip list 2>/dev/null |
