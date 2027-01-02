@@ -15,6 +15,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from StealthPlex.browsers import find_brave, has_chrome
 from StealthPlex.engines.camoucat.engine import (
     camoucat_marker_path,
     current_env_camoucat_version,
@@ -298,8 +299,18 @@ def collect_status() -> list[EngineStatus]:
     return rows
 
 
+def browser_line() -> str:
+    """Name the browsers found on this machine, and Brave as advice for Linux."""
+    found = [name for name, ok in (("Chrome", has_chrome()), ("Brave", find_brave())) if ok]
+    line = f"browsers       {', '.join(found) or 'none'}"
+    if sys.platform.startswith("linux") and "Brave" not in found:
+        line += " (Cloudflare refuses Chrome on Linux servers, install Brave: brave.com/linux)"
+    return line
+
+
 def cmd_status() -> int:
-    """Print one status line per StealthPlex engine."""
+    """Print one status line per StealthPlex engine and the browsers found."""
     for row in collect_status():
         print(row.format_line())
+    print(browser_line())
     return 0

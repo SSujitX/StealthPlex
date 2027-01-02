@@ -388,13 +388,13 @@ def test_worker_timeout_kills_process_tree() -> None:
 
 
 def test_cli_status_and_invalid_target() -> None:
-    """CLI status prints one line per engine; unknown install target exits 1."""
+    """CLI status prints one line per engine and the browsers; unknown target exits 1."""
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         code = cli_main.main(["status"])
     assert code == 0
     lines = [line for line in buf.getvalue().splitlines() if line.strip()]
-    assert len(lines) == 6
+    assert len(lines) == 7 and lines[-1].startswith("browsers ")
     assert any(
         "camoucat" in line and "python -m StealthPlex install camoucat" in line
         for line in lines
