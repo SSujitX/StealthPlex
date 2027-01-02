@@ -9,9 +9,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv venv --python 3.13 && uv pip install .
-      - run: curl -s https://ipinfo.io/json | grep -E "org|region|timezone"; date
-      - run: >
-          uv run --no-sync python lab/giveaways.py https://www.g2.com/ https://www.tripadvisor.com/
-          https://www.etsy.com/ https://www.reuters.com/ https://www.hyatt.com/
-          https://www.pokemoncenter.com/ https://www.realtor.com/ https://nopecha.com/demo/cloudflare
+      - run: uv venv --python 3.13 && uv pip install . pyautogui python-xlib
+      - run: curl -s https://ipinfo.io/json | grep -E "org|region|timezone"
+      - run: |
+          sudo apt-get install -y -qq gnome-screenshot scrot python3-tk >/dev/null 2>&1 &
+          uv run --no-sync python lab/smart.py > smart.txt 2>&1 &
+          xvfb-run -a -s "-screen 0 1920x1080x24" uv run --no-sync python lab/slider.py screen > screen.txt 2>&1 &
+          uv run --no-sync python lab/slider.py events
+          wait; cat screen.txt; cat smart.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: shots, path: shots, retention-days: 1 }

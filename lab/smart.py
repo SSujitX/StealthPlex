@@ -4,25 +4,18 @@ from concurrent.futures import ThreadPoolExecutor
 os.environ["STEALTHPLEX_HOME"] = tempfile.mkdtemp(prefix="sp-home-")
 from StealthPlex import Fetch
 
-SITES = """https://www.fiverr.com/
-https://www.pokemoncenter.com/
+SITES = """https://www.reuters.com/
 https://www.hyatt.com/
-https://www.realtor.com/
-https://www.g2.com/
-https://www.tripadvisor.com/
-https://www.etsy.com/
-https://www.adidas.com/us
-https://www.booking.com/
-https://www.indeed.com/jobs?q=python
-https://www.reuters.com/
-https://www.idealista.com/
-https://www.glassdoor.com/Job/index.htm
-https://www.zillow.com/homes/for_sale/
-https://www.walmart.com/search?q=lamp
+https://www.ebay.com/sch/i.html?_nkw=lamp
+https://www.digikey.com/
+https://www.fiverr.com/
 https://stockx.com/sneakers
-https://www.homedepot.com/
-https://www.ticketmaster.com/
-https://www.google.com/search?q=wooden+train""".split()
+https://www.glassdoor.com/Job/index.htm
+https://www.leboncoin.fr/
+https://www.realtor.com/
+https://www.bestbuy.com/
+https://www.costco.com/
+https://www.chewy.com/""".split()
 
 
 def look(url):
