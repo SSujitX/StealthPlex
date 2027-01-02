@@ -38,8 +38,12 @@ def _is_shared_suffix(domain: str) -> bool:
 
 
 def site_of(url: str) -> str:
-    """Return the part of the host name that belongs to one owner, such as example.com."""
-    host = host_of(url)
+    """Return the part of a URL's host name that belongs to one owner, such as example.com."""
+    return site_of_host(host_of(url))
+
+
+def site_of_host(host: str) -> str:
+    """Return the part of a host name that belongs to one owner."""
     if _is_ip(host):
         return host
     labels = host.split(".")
@@ -52,6 +56,20 @@ def domain_matches(host: str, domain: str, *, host_only: bool = False) -> bool:
     if host == domain:
         return True
     return not host_only and not _is_ip(host) and host.endswith("." + domain)
+
+
+def cookies_of_answer(received: Iterable[Cookie], url: str) -> dict[str, str]:
+    """Return the cookies a site has set, without those it deleted or other sites set."""
+    found: dict[str, str] = {}
+    now, host = time.time(), host_of(url)
+    for cookie in received:
+        if not domain_matches(host, cookie.domain, host_only=cookie.host_only):
+            continue
+        if cookie.expires is not None and cookie.expires <= now:
+            found.pop(cookie.name, None)
+        else:
+            found[cookie.name] = cookie.value
+    return found
 
 
 def cookie_matches(cookie: Cookie, url: str) -> bool:

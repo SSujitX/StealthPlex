@@ -19,8 +19,19 @@ from StealthPlex.identity import Cookie, Identity
 
 # Cookies without an end, and those of sites that set a very late one, are tried this long.
 _LONGEST = 24 * 3600.0
-_MOST_PASSES = 500
+_MOST_SITES = 500
+_MOST_PER_SITE = 20
+_FORMAT = 2
 _FILE_LOCK = threading.Lock()
+# The file as it was read last, and by what to see that it has changed since.
+_LAST_READ: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = {}
+
+Places = set[tuple[str, bool]]
+
+
+def _places(entry: dict[str, Any]) -> Places:
+    """Return the domains a saved pass counts for."""
+    return {(cookie["domain"], cookie["host_only"]) for cookie in entry["cookies"]}
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,19 +50,37 @@ class Passbook:
         """Use the file below the home folder of StealthPlex, or another one."""
         self._path = path or stealthplex_home() / "passes.json"
 
+    @staticmethod
+    def _empty() -> dict[str, Any]:
+        """Return a new book."""
+        return {"format": _FORMAT, "salt": secrets.token_hex(16), "passes": {}}
+
     def _read(self) -> dict[str, Any]:
         """Return the content of the file; an empty book when it is missing or broken."""
-        with suppress(OSError, ValueError):
+        with suppress(OSError, ValueError, KeyError, TypeError):
             book = json.loads(self._path.read_text(encoding="utf-8"))
-            if isinstance(book["salt"], str) and isinstance(book["passes"], dict):
+            known = book["format"] == _FORMAT and isinstance(book["salt"], str)
+            if known and isinstance(book["passes"], dict):
                 return book
-        return {"salt": secrets.token_hex(16), "passes": {}}
+        return self._empty()
+
+    def _look(self) -> dict[str, Any]:
+        """Return the content of the file for reading only; parse it again only if it changed."""
+        stat = self._path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        last = _LAST_READ.get(self._path)
+        if last is None or last[0] != stamp:
+            last = _LAST_READ[self._path] = (stamp, self._read())
+        return last[1]
 
     def _write(self, book: dict[str, Any]) -> None:
         """Replace the file in one step, without passes that are too old."""
         now = time.time()
-        fresh = {k: v for k, v in book["passes"].items() if v["until"] > now}
-        newest = sorted(fresh, key=lambda key: fresh[key]["until"])[-_MOST_PASSES:]
+        fresh: dict[str, list[dict[str, Any]]] = {}
+        for key, entries in book["passes"].items():
+            if alive := [entry for entry in entries if entry["until"] > now]:
+                fresh[key] = alive[-_MOST_PER_SITE:]
+        newest = sorted(fresh, key=lambda key: fresh[key][-1]["until"])[-_MOST_SITES:]
         book["passes"] = {key: fresh[key] for key in newest}
         new = self._path.with_name(f"{self._path.name}.{os.getpid()}.{secrets.token_hex(4)}")
         try:
@@ -77,7 +106,7 @@ class Passbook:
         engine: str | None,
         cookies: Iterable[Cookie],
     ) -> None:
-        """Keep the pass of a site; it takes the place of an older one."""
+        """Keep a pass of a site; it takes the place of older ones for the same domains."""
         kept, now = [asdict(cookie) for cookie in cookies], time.time()
         if not kept:
             return
@@ -88,27 +117,42 @@ class Passbook:
             "engine": engine,
             "cookies": kept,
         }
-        with _FILE_LOCK, suppress(OSError, ValueError, KeyError, TypeError):
-            book = self._read()
-            book["passes"][self._key(book, site, proxy)] = entry
-            self._write(book)
+        with _FILE_LOCK, suppress(OSError):
+            # A book somebody has damaged must not stop new passes from being saved.
+            for book in (self._read(), self._empty()):
+                with suppress(ValueError, KeyError, TypeError, AttributeError):
+                    key = self._key(book, site, proxy)
+                    self._remove(book, key, _places(entry))
+                    book["passes"].setdefault(key, []).append(entry)
+                    self._write(book)
+                    return
 
-    def load(self, site: str, proxy: str | None) -> SavedPass | None:
-        """Return the pass of a site that was earned with the same proxy."""
-        with _FILE_LOCK, suppress(OSError, ValueError, KeyError, TypeError):
-            book = self._read()
-            entry = book["passes"].get(self._key(book, site, proxy))
-            if entry and entry["until"] > time.time():
-                return SavedPass(
+    @staticmethod
+    def _remove(book: dict[str, Any], key: str, places: Places) -> bool:
+        """Take the passes for these domains out of the book; False when there are none."""
+        entries = book["passes"].get(key, [])
+        kept = [entry for entry in entries if not places & _places(entry)]
+        book["passes"][key] = kept
+        return len(kept) != len(entries)
+
+    def load(self, site: str, proxy: str | None) -> tuple[SavedPass, ...]:
+        """Return the passes of a site that were earned with the same proxy."""
+        with _FILE_LOCK, suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            book = self._look()
+            return tuple(
+                SavedPass(
                     Identity(**entry["identity"]),
                     entry["engine"],
                     tuple(Cookie(**cookie) for cookie in entry["cookies"]),
                 )
-        return None
+                for entry in book["passes"].get(self._key(book, site, proxy), ())
+                if entry["until"] > time.time()
+            )
+        return ()
 
-    def drop(self, site: str, proxy: str | None) -> None:
-        """Forget a pass the site no longer takes."""
-        with _FILE_LOCK, suppress(OSError, ValueError, KeyError, TypeError):
+    def drop(self, site: str, proxy: str | None, places: Places) -> None:
+        """Forget the passes for these domains, which the site no longer takes."""
+        with _FILE_LOCK, suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             book = self._read()
-            if book["passes"].pop(self._key(book, site, proxy), None):
+            if self._remove(book, self._key(book, site, proxy), places):
                 self._write(book)

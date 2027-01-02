@@ -21,14 +21,16 @@ _API: Headers = {
 
 
 def _origin(url: str) -> str:
-    """Return scheme, host and port of a URL."""
+    """Return scheme, host and port of a URL; empty for the Origin "null" of a browser."""
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+    if not parts.scheme or not parts.netloc:
+        return ""
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2].lower()}"
 
 
 def _is_api(method: str, own: dict[str, str], json: Any) -> bool:
     """True if in a browser only a script could send this request."""
-    kinds = f"{own.get('accept', '')} {own.get('content-type', '')}"
+    kinds = f"{own.get('accept', '')} {own.get('content-type', '')}".lower()
     if json is not None or "json" in kinds or "x-requested-with" in own:
         return True
     return method not in ("GET", "HEAD", "POST")
@@ -49,7 +51,10 @@ def natural_headers(
         relation = "same-origin"
     else:
         relation = "same-site" if site_of(start) == site_of(url) else "cross-site"
-    added: Headers = {**(_API if api else {}), "Sec-Fetch-Site": relation, "Referer": f"{start}/"}
+    added: Headers = {**(_API if api else {}), "Sec-Fetch-Site": relation}
+    if not start:
+        return {k: v for k, v in added.items() if k.lower() not in own} | (headers or {})
+    added["Referer"] = f"{start}/"
     if method not in ("GET", "HEAD") or (api and start != here):
         added["Origin"] = start
     return {k: v for k, v in added.items() if k.lower() not in own} | (headers or {})

@@ -29,7 +29,7 @@ from StealthPlex.progress import Messages
 from StealthPlex.response import Response
 from StealthPlex.session import EXIT_COOKIES, Pass, Session
 from StealthPlex.steps import Flow, Pause, Send, Take, Work
-from StealthPlex.types import EngineId
+from StealthPlex.types import BROWSER_ENGINES, EngineId
 
 log = logging.getLogger("StealthPlex")
 
@@ -208,18 +208,19 @@ class Router:
 
     def _engine(self, engine_id: EngineId) -> Engine:
         """Return the engine, kept between requests so connections stay open."""
-        if engine_id not in self._engines:
-            self._engines[engine_id] = create_engine(engine_id)
-        return self._engines[engine_id]
+        engine = self._engines.get(engine_id)
+        # Two threads may come here at once; both get the engine that was kept first.
+        return engine or self._engines.setdefault(engine_id, create_engine(engine_id))
 
     def _forget_engines(self) -> tuple[Engine, ...]:
         """Take the engines out of use, so that their connections can be closed."""
         engines, self._engines = tuple(self._engines.values()), {}
         return engines
 
-    def _is_browser(self, engine_id: EngineId) -> bool:
+    @staticmethod
+    def _is_browser(engine_id: EngineId) -> bool:
         """True if the engine starts a real browser."""
-        return getattr(self._engine(engine_id), "kind", "http") == "browser"
+        return engine_id in BROWSER_ENGINES
 
     def _saved_cookies(self, job: _Job, identity: Identity | None) -> tuple[Cookie, ...]:
         """Return the saved cookies, without those the caller replaces for this request."""
@@ -295,24 +296,22 @@ class Router:
             return None
         page: Response | None = None
         gate = self._session.gate(job.url, job.proxy)
-        yield Take(gate)
-        try:
-            earned = self._session.pass_for(job.url, job.proxy)
-            shared = bool(usable and earned and earned != trail.used_pass)
-            if not shared:
-                page = yield from self._open_page(engine_id, job, trail, seconds)
-        finally:
-            gate.release()
-        if shared:
+        while True:
+            yield Take(gate)
+            try:
+                earned = self._session.pass_for(job.url, job.proxy)
+                shared = usable and earned and earned != trail.used_pass
+                if readable and self._session.is_browser_only(job.url, job.proxy):
+                    shared = False
+                if not shared:
+                    page = yield from self._open_page(engine_id, job, trail, seconds)
+                    break
+            finally:
+                gate.release()
             # Another request passed the check since this one went out.
             response = yield from self._send(usable, job, trail)
             if response and self._is_final(job, response):
                 return response
-            yield Take(gate)
-            try:
-                page = yield from self._open_page(engine_id, job, trail, seconds)
-            finally:
-                gate.release()
         if page is None or page.blocked:
             return page
         if usable:
