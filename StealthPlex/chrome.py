@@ -13,8 +13,23 @@ _FILLERS = " (:-./);=?_"
 _FILLER_VERSIONS = ("8", "99", "24")
 _MAC = ("macOS", "Macintosh; Intel Mac OS X 10_15_7")
 _WINDOWS = ("Windows", "Windows NT 10.0; Win64; x64")
-# What Chrome sends with every request.
-_ALWAYS = {"Accept-Encoding": "gzip, deflate, br, zstd", "Accept-Language": "en-US,en;q=0.9"}
+# What browsers send when a visitor types an address, besides their name.
+_VISIT = {
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-User": "?1",
+    "Sec-Fetch-Dest": "document",
+    "Accept-Encoding": "gzip, deflate, br, zstd",
+    "Priority": "u=0, i",
+}
+_CHROME_VISIT = {**_VISIT, "Accept-Language": "en-US,en;q=0.9"}
+_FIREFOX_VISIT = {
+    **_VISIT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.5",
+    "TE": "trailers",
+}
 # The order of Chrome's headers, measured; "*" are those that only this request has.
 _END = (
     "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User", "Sec-Fetch-Dest", "Referer",
@@ -28,6 +43,12 @@ _PAGE_ORDER = (
 _API_ORDER = (
     "Host", "Connection", "Content-Length", "sec-ch-ua-platform", "*", "User-Agent", "sec-ch-ua",
     "Content-Type", "sec-ch-ua-mobile", "Accept", "Origin", *_END,
+)
+_FIREFOX_ORDER = (
+    "Host", "User-Agent", "Accept", "Accept-Language", "Accept-Encoding", "Referer",
+    "Content-Type", "Content-Length", "*", "Origin", "Connection", "Cookie",
+    "Upgrade-Insecure-Requests", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site",
+    "Sec-Fetch-User", "Priority", "TE",
 )
 
 
@@ -71,19 +92,20 @@ def as_chrome(headers: dict[str, str | None] | None) -> dict[str, str | None]:
     return {name: value for name, value in added.items() if name.lower() not in given} | own
 
 
-def header_order(headers: dict[str, str | None] | None) -> list[str]:
-    """Return the names of all headers in the order of Chrome, which differs for pages and APIs."""
+def header_order(headers: dict[str, str | None] | None, *, firefox: bool = False) -> list[str]:
+    """Return all names in the order of the browser; Chrome has one for pages and one for APIs."""
     given = {name.lower(): (name, value) for name, value in (headers or {}).items()}
     is_api = given.get("sec-fetch-dest", ("", ""))[1] == "empty"
-    order = _API_ORDER if is_api else _PAGE_ORDER
+    order = _FIREFOX_ORDER if firefox else _API_ORDER if is_api else _PAGE_ORDER
     usual = {name.lower() for name in order}
     place = order.index("*")
     own = [name for low, (name, _value) in given.items() if low not in usual]
     return [*order[:place], *own, *order[place + 1 :]]
 
 
-def whole_request(headers: dict[str, str | None]) -> dict[str, str]:
-    """Return the headers with what Chrome always sends, and without those to be left out."""
+def whole_request(headers: dict[str, str | None], *, firefox: bool = False) -> dict[str, str]:
+    """Return all that the browser sends, with these headers and without those that are None."""
     given = {name.lower() for name in headers}
-    added = {name: value for name, value in _ALWAYS.items() if name.lower() not in given}
+    usual = _FIREFOX_VISIT if firefox else as_chrome(_CHROME_VISIT)
+    added = {name: value for name, value in usual.items() if name.lower() not in given}
     return {name: value for name, value in (added | headers).items() if value is not None}

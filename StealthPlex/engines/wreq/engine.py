@@ -134,22 +134,23 @@ def _call(
 
     rule = Redirects.custom(next_hop) if follow else Redirects.none()
     req_kwargs.setdefault("redirect", rule)
-    if identity is not None and identity.family != "chrome":
-        req_kwargs.setdefault("emulation", _latest_wreq_emulation(identity.family))
     # The client is a Chrome by itself; naming one again would bring its headers back.
-    is_chrome = "emulation" not in req_kwargs
+    ours = "emulation" not in req_kwargs
+    firefox = ours and identity is not None and identity.family == "firefox"
+    if firefox:
+        req_kwargs["emulation"] = _latest_wreq_emulation("firefox")
     if identity is not None:
         headers = merge_identity(headers, identity)
-    elif is_chrome:
+    elif ours:
         headers = as_chrome(headers)
-    if is_chrome:
-        req_kwargs.setdefault("orig_headers", header_order(headers))
+    if ours:
+        req_kwargs.setdefault("orig_headers", header_order(headers, firefox=firefox))
     if headers is not None:
         sent = {k: v for k, v in headers.items() if v is not None}
-        if is_chrome and len(sent) < len(headers):
-            # wreq cannot take away one header of its browser profile, only all of them.
+        if ours and "default_headers" not in req_kwargs and (firefox or len(sent) < len(headers)):
+            # wreq cannot take away one header of a browser, only those of all browsers.
             req_kwargs["default_headers"] = False
-            sent = whole_request(headers)
+            sent = whole_request(headers, firefox=firefox)
         req_kwargs["headers"] = sent
     if proxy is not None:
         req_kwargs["proxy"] = Proxy.all(proxy)
