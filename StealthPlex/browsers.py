@@ -24,6 +24,11 @@ _CHROME_PATHS = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 )
 _CHROME_COMMANDS = ("google-chrome", "google-chrome-stable")
+_BRAVE_PATHS = (
+    "/opt/brave.com/brave/brave",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+)
+_BRAVE_ON_WINDOWS = "BraveSoftware/Brave-Browser/Application/brave.exe"
 _WINDOWS_ROOTS = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
 
 
@@ -45,6 +50,23 @@ def has_chrome() -> bool:
         )
     paths = any(Path(path).exists() for path in _CHROME_PATHS)
     return paths or any(shutil.which(command) for command in _CHROME_COMMANDS)
+
+
+def find_brave() -> str | None:
+    """Path of the Brave browser if it is installed in its normal place."""
+    if sys.platform == "win32":
+        roots = (os.environ.get(name) for name in _WINDOWS_ROOTS)
+        paths = [str(Path(root) / _BRAVE_ON_WINDOWS) for root in roots if root]
+    else:
+        paths = list(_BRAVE_PATHS)
+    return next((path for path in paths if Path(path).exists()), None)
+
+
+def preferred_browser() -> str | None:
+    """Brave on Linux, where Cloudflare refuses Chrome; None means the installed Chrome."""
+    if sys.platform.startswith("linux") or not has_chrome():
+        return find_brave()
+    return None
 
 
 def _read_display_number(fd: int, timeout: float = _DISPLAY_TIMEOUT) -> str:

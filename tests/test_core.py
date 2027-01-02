@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest import mock
 
 import StealthPlex.factory as factory
 import StealthPlex.fallback as fallback
@@ -92,16 +93,20 @@ def test_no_engine_can_lift_an_ip_ban() -> None:
     assert not should_escalate(_response(status_code=429))
 
 
-def test_camoucat_leads_on_a_server() -> None:
-    """Without a screen Camoucat is the first browser, fast HTTP still comes first."""
-    original: Any = fallback.without_display
-    try:
-        fallback.without_display = lambda: True
-        assert fallback.default_order()[:3] == ("curl_cffi", "wreq", "camoucat")
-        fallback.without_display = lambda: False
-        assert fallback.default_order() == DEFAULT_FALLBACK
-    finally:
-        fallback.without_display = original
+def test_browser_order_on_a_server() -> None:
+    """Without a screen Brave comes first, then Camoucat; fast HTTP always leads."""
+    fast, brave = ("curl_cffi", "wreq"), "/opt/brave.com/brave/brave"
+    for no_screen, path, expected in (
+        (True, brave, (*fast, "seleniumbase", "camoucat", "scrapling")),
+        (True, None, (*fast, "camoucat", "seleniumbase", "scrapling")),
+        (False, brave, DEFAULT_FALLBACK),
+        (False, None, DEFAULT_FALLBACK),
+    ):
+        with (
+            mock.patch.object(fallback, "without_display", return_value=no_screen),
+            mock.patch.object(fallback, "find_brave", return_value=path),
+        ):
+            assert fallback.default_order() == expected, (no_screen, path)
 
 
 def main() -> None:
@@ -112,7 +117,7 @@ def main() -> None:
     test_block_heuristic_ignores_normal_pages()
     test_block_heuristic_keeps_specific_signals()
     test_no_engine_can_lift_an_ip_ban()
-    test_camoucat_leads_on_a_server()
+    test_browser_order_on_a_server()
     print("Core checks passed.")
 
 

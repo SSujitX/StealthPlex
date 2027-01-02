@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from StealthPlex.browsers import virtual_display, with_params
+from StealthPlex.browsers import preferred_browser, virtual_display, with_params
 from StealthPlex.cookies import browser_cookies, cookie_matches, cookies_from_browser
 from StealthPlex.engines.base import is_importable
 from StealthPlex.exceptions import FetchError
@@ -59,7 +59,7 @@ def _proxy_options(proxy: str) -> dict[str, Any]:
 
 
 class SeleniumBaseEngine:
-    """seleniumbase engine adapter running Chrome in an isolated subprocess."""
+    """seleniumbase engine adapter running Chrome or Brave in an isolated subprocess."""
 
     def __init__(
         self,
@@ -106,17 +106,21 @@ class SeleniumBaseEngine:
         solve_cloudflare: bool = True,
         **kwargs: Any,
     ) -> Response:
-        """Fetch URL in Chrome and pass the challenge; browser-based, GET/HEAD only."""
+        """Fetch URL in Chrome or Brave and pass the challenge; GET/HEAD only."""
         if method.upper() not in ("GET", "HEAD"):
             raise NotImplementedError(
                 f"seleniumbase is browser-based; {method.upper()} not supported"
             )
         target = with_params(url, params)
         seconds = timeout or 60.0
+        options = _proxy_options(proxy) if proxy is not None else {}
+        browser = preferred_browser()
+        if browser:
+            options["browser_executable_path"] = browser
         with virtual_display() as visible:
             job = {
                 "url": target,
-                "options": _proxy_options(proxy) if proxy is not None else {},
+                "options": options,
                 "cookies": browser_cookies(url, cookies, cookie_list),
                 "timeout": seconds,
                 "headless": headless if headless is not None else not visible,

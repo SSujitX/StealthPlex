@@ -1,4 +1,4 @@
-"""SeleniumBase worker process; runs Chrome over CDP in an isolated subprocess."""
+"""SeleniumBase worker process; runs Chrome or Brave over CDP in an isolated subprocess."""
 
 from __future__ import annotations
 
@@ -22,14 +22,14 @@ _DOCUMENT_JS = "document.readyState === 'loading' ? 0 : performance.timeOrigin"
 
 
 def _start_browser(**options: Any) -> Any:
-    """Open Chrome in direct CDP mode."""
+    """Open the browser in direct CDP mode."""
     from seleniumbase import sb_cdp
 
     return sb_cdp.Chrome("about:blank", **options)
 
 
 def _refuse_downloads(sb: Any) -> None:
-    """Stop Chrome from saving files."""
+    """Stop the browser from saving files."""
     from mycdp import browser
 
     with suppress(Exception):
@@ -101,7 +101,7 @@ def _result(sb: Any, html: str, target: str) -> dict[str, Any]:
 
 
 def _run(job: dict[str, Any]) -> dict[str, Any]:
-    """Open one page in Chrome and return what the site answered."""
+    """Open one page and return what the site answered."""
     options = dict(job.get("options") or {})
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         options["sandbox"] = False

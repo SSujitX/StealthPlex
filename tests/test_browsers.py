@@ -24,6 +24,7 @@ from StealthPlex.engines.camoucat import worker as camoucat_worker
 from StealthPlex.engines.scrapling import ScraplingEngine, response_from_scrapling
 from StealthPlex.engines.scrapling import worker as scrapling_worker
 from StealthPlex.engines.seleniumbase import SeleniumBaseEngine
+from StealthPlex.engines.seleniumbase import engine as seleniumbase_engine
 from StealthPlex.engines.seleniumbase import worker as seleniumbase_worker
 from StealthPlex.engines.seleniumbase.engine import _proxy_options
 from StealthPlex.exceptions import EngineUnavailable, FetchError
@@ -121,7 +122,7 @@ result = {
     "status": 200,
     "url": final_url,
     "headers": {"content-type": "text/html"},
-    "html": json.dumps({"solve": job["solve"]}),
+    "html": json.dumps({"solve": job["solve"], "options": job.get("options")}),
     "cookies": [
         {"name": "wide", "value": "1", "domain": ".shop.com", "path": "/", "secure": True},
         {"name": "exact", "value": "2", "domain": "www.shop.com", "path": "/cart"},
@@ -407,6 +408,52 @@ def test_cookie_filtering_all_three_engines() -> None:
             cam_resp = cam_engine.request("GET", "https://www.shop.com/cart", timeout=5.0)
         assert cam_resp.cookies == {"wide": "1", "exact": "2"}
         assert len(cam_resp.cookie_list) == 5
+
+
+def test_brave_is_found_and_preferred_on_linux() -> None:
+    """Linux prefers Brave; elsewhere it only replaces a missing Chrome."""
+    with tempfile.TemporaryDirectory() as tmp:
+        unix, windows = Path(tmp) / "brave", Path(tmp) / browsers._BRAVE_ON_WINDOWS
+        windows.parent.mkdir(parents=True)
+        for file in (unix, windows):
+            file.touch()
+        places = {name: tmp for name in browsers._WINDOWS_ROOTS}
+        for platform, chrome, expected in (
+            ("linux", True, str(unix)),
+            ("linux", False, str(unix)),
+            ("win32", True, None),
+            ("win32", False, str(windows)),
+            ("darwin", True, None),
+            ("darwin", False, str(unix)),
+        ):
+            with (
+                mock.patch.object(browsers.sys, "platform", platform),
+                mock.patch.object(browsers, "has_chrome", return_value=chrome),
+                mock.patch.object(browsers, "_BRAVE_PATHS", (str(unix),)),
+                mock.patch.dict(os.environ, places),
+            ):
+                found = browsers.preferred_browser()
+            assert found == expected, (platform, chrome, found)
+        with (
+            mock.patch.object(browsers.sys, "platform", "linux"),
+            mock.patch.object(browsers, "_BRAVE_PATHS", (str(Path(tmp) / "missing"),)),
+        ):
+            assert browsers.preferred_browser() is None
+
+
+def test_seleniumbase_starts_the_preferred_browser() -> None:
+    """The worker gets the path of Brave next to the proxy, and no path for Chrome."""
+    with tempfile.TemporaryDirectory() as tmp:
+        worker = _write_script(Path(tmp), "fake_seleniumbase.py", _FAKE_PAGE_WORKER)
+        engine = SeleniumBaseEngine(worker_script=worker)
+        for path in ("/opt/brave.com/brave/brave", None):
+            with mock.patch.object(seleniumbase_engine, "preferred_browser", return_value=path):
+                answer = engine.request(
+                    "GET", "https://www.shop.com/", timeout=5.0, proxy="http://proxy.test:8080"
+                )
+            options = json.loads(answer.text)["options"]
+            assert options.pop("browser_executable_path", None) == path
+            assert options == {"proxy": "proxy.test:8080"}
 
 
 def test_seleniumbase_proxy_formats_and_errors() -> None:
