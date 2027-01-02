@@ -29,6 +29,10 @@ _OTHER_CHECKS = (
 _OTHER_CHECKS_TIME = 12.0
 # DataDome says with it that the address is banned: no browser has ever passed then.
 _BANNED_RE = re.compile(r"""['"]t['"]\s*:\s*['"]bv['"]""")
+# A page that holds one of these is a check, whatever its status is.
+_SURE_CHECKS = ("sec-if-cpt-container", "/_sec/verify?provider=interstitial")
+_HIDDEN_RE = re.compile(r"<(head|title|style|script|noscript)\b.*?</\1\s*>", re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]*>")
 _SMALL_PAGE = 15_000
 _LOOK_AGAIN = 0.15
 _START_TRIES = 4
@@ -91,7 +95,10 @@ def _is_other_check(sb: Any, source: str) -> bool:
     if "captcha-delivery.com" in low and _BANNED_RE.search(low):
         return False
     status = int(sb.evaluate(_STATUS_JS) or 0)
-    return status == 202 or status >= 400 or len(source) <= _SMALL_PAGE
+    if status == 202 or status >= 400 or any(part in low for part in _SURE_CHECKS):
+        return True
+    # Normal pages carry such scripts too, but a check shows no text of its own.
+    return len(source) <= _SMALL_PAGE and not _TAG_RE.sub("", _HIDDEN_RE.sub("", low)).strip()
 
 
 def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:

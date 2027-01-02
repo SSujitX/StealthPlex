@@ -501,7 +501,9 @@ def test_browser_that_starts_late_gets_another_try() -> None:
     for failures, good in ((0, True), (2, True), (9, False)):
         starts: list[int] = []
 
-        def chrome(_url: str, failures: int = failures, starts: list[int] = starts, **_: Any) -> str:
+        def chrome(
+            _url: str, failures: int = failures, starts: list[int] = starts, **_: Any
+        ) -> str:
             starts.append(1)
             if len(starts) <= failures:
                 raise IndexError("list index out of range")
@@ -806,8 +808,14 @@ def test_browser_waits_for_checks_of_other_companies() -> None:
     with mock.patch.object(seleniumbase_worker.time, "sleep"):
         end = time.monotonic() + 30
         assert wait_for_page(_Page(202, [check, check, "real"]), end, True) == "real"
-        normal = _Page(200, [shop])
-        assert wait_for_page(normal, end, True) == shop and normal.looks == 1
+        small = "<html><script src='/_Incapsula_Resource?x'></script><h1>Shop</h1></html>"
+        for page in (shop, small, "<title>A</title><p>It loads /a/ips.js</p>"):
+            normal = _Page(200, [page])
+            assert wait_for_page(normal, end, True) == page and normal.looks == 1, page[:80]
+        akamai = "<div id='sec-if-cpt-container'>Powered and protected by</div>"
+        bare = "<html><head><script src='/1/ips.js'></script></head><body></body></html>"
+        for page in (akamai, bare):
+            assert wait_for_page(_Page(200, [page, page, "real"]), end, True) == "real", page
         with mock.patch.object(seleniumbase_worker, "_OTHER_CHECKS_TIME", 0.1):
             began = time.monotonic()
             assert wait_for_page(_Page(403, [check]), end, True) == check
