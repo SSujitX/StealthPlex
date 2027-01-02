@@ -24,9 +24,8 @@ jobs:
     name: Server test, ${{ matrix.engine }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
-    # Cloudflare refuses every browser on GitHub's Linux machines, also an ordinary one
-    # with a real click, so only the Windows result says whether an engine still works.
-    continue-on-error: ${{ matrix.os == 'ubuntu-latest' }}
+    # On GitHub's Linux machines Cloudflare lets Brave pass, but neither Chrome nor Camoucat.
+    continue-on-error: ${{ matrix.engine == 'camoucat' }}
     strategy:
       fail-fast: false
       matrix:
@@ -47,14 +46,15 @@ jobs:
         run: |
           uv pip list | grep -iE "curl|wreq|scrapling|seleniumbase|patchright"
           df -h . | tail -1
-      - name: Prepare the screen
+      - name: Install Brave and the screen
         if: runner.os == 'Linux'
         run: |
-          google-chrome --version
-          which Xvfb || (sudo apt-get update && sudo apt-get install -y xvfb)
+          curl -fsS https://dl.brave.com/install.sh | sh
+          brave-browser --version
+          which Xvfb || sudo apt-get install -y xvfb
           echo "DISPLAY=[$DISPLAY]"
       - name: Install Camoucat in its own environment
-        if: runner.os == 'Linux' && matrix.engine != 'seleniumbase'
+        if: matrix.engine == 'camoucat'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-sync python -m StealthPlex install camoucat
@@ -67,10 +67,10 @@ jobs:
           sleep 3
           if [ "$RUNNER_OS" = Windows ]; then
             folder=$(cygpath "$TEMP")
-            left=$(tasklist | grep -iE "chrome|camoucat" || true)
+            left=$(tasklist | grep -iE "chrome|brave|camoucat" || true)
           else
             folder=/tmp
-            left=$(ps -eo pid,ppid,etime,args | grep -iE "chrome|camoucat|Xvfb" | grep -v grep || true)
+            left=$(ps -eo pid,ppid,etime,args | grep -iE "chrome|brave|camoucat|Xvfb" | grep -v grep || true)
           fi
           files=$(ls -d "$folder"/{sp-,uc_,playwright,camoucat}* downloaded_files 2>/dev/null || true)
           echo "processes: ${left:-none}" | cut -c1-300
