@@ -254,6 +254,32 @@ def test_nothing_new_keeps_file() -> None:
         assert path.read_bytes() == PROJECT.encode("utf-8")
 
 
+def test_chrome_version_is_raised() -> None:
+    """The number in chrome.py follows the Chrome most people get; a failed lookup can wait."""
+    def answer(version: str) -> Callable[[str], dict[str, Any]]:
+        return lambda _url: {"releases": [{"version": version, "fraction": 1}]}
+
+    def offline(_url: str) -> dict[str, Any]:
+        raise module.UpdateError("offline")
+
+    text = b"# a comment\r\nCHROME_VERSION = 159\r\nOTHER = 159\r\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "chrome.py"
+        assert module.update_chrome(path, fetch=answer("160.0.1.2")) == []
+        path.write_bytes(text)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for fetch in (answer("159.0.1.2"), answer("158.0.1.2"), answer("?"), offline):
+                assert module.update_chrome(path, fetch=fetch) == []
+            assert module.update_chrome(path, fetch=lambda _url: {"releases": []}) == []
+        newer = answer("160.0.8195.44")
+        assert module.update_chrome(path, write=False, fetch=newer) == [("Chrome", "159", "160")]
+        assert path.read_bytes() == text
+        module.update_chrome(path, fetch=newer)
+        assert path.read_bytes() == text.replace(b"VERSION = 159", b"VERSION = 160")
+    real = SCRIPT.parents[2] / module.CHROME_FILE
+    assert module.CHROME_LINE.search(real.read_bytes()), "the workflow must find the number"
+
+
 def test_network_error_exits_1() -> None:
     """A network error prints a clear message, exits 1 and keeps the file."""
     with tempfile.TemporaryDirectory() as tmp:

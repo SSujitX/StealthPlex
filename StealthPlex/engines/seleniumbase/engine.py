@@ -115,7 +115,7 @@ class SeleniumBaseEngine:
         target = with_params(url, params)
         seconds = timeout or 60.0
         options = _proxy_options(proxy) if proxy is not None else {}
-        with open_window(headless) as window:
+        with open_window(headless, proxy) as window:
             options["browser_args"] = [*options.get("browser_args", ()), *window.args]
             # Without this, SeleniumBase adds --test-type when there is a proxy.
             options["no_tt"] = True

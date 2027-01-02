@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from StealthPlex import AsyncFetch, Fetch, fallback, provision, router
+from StealthPlex import AsyncFetch, Fetch, chrome, fallback, provision, router
 from StealthPlex.browsers import BROWSER_SLOTS
 from StealthPlex.cookies import cookie_matches, parse_set_cookie
 from StealthPlex.engines import registry
@@ -1104,7 +1104,8 @@ class Site(BaseHTTPRequestHandler):
             status = 401
         elif self.path == "/slow":
             time.sleep(2.0)
-        body = self.headers.get("User-Agent", "").encode()
+        name = "sec-ch-ua" if self.path == "/hints" else "User-Agent"
+        body = self.headers.get(name, "").encode()
         self.send_response(status)
         for name, value in {"Content-Type": "text/html", **extra}.items():
             self.send_header(name, value)
@@ -1196,6 +1197,10 @@ def test_real_http_engines() -> None:
             assert fetch.get(f"{one}/logout").cookies == {}, engine
             fetch.get(f"{one}/home")
             assert Site.seen[-1][2] == "", (engine, Site.seen[-1])
+            assert f"Chrome/{chrome.CHROME_VERSION}." in fetch.get(f"{one}/ua").text, engine
+            assert fetch.get(f"{one}/hints").text == chrome.brands(chrome.CHROME_VERSION), engine
+            mine = fetch.get(f"{one}/ua", headers={"User-Agent": "me"})
+            assert mine.text == "me", (engine, mine.text)
             fetch._session.remember_pass(one, CHROME, None)
             assert fetch.get(f"{one}/ua").text == CHROME.user_agent, engine
             assert not fetch.get(f"{one}/login", allow_redirects=False).url.startswith(two)

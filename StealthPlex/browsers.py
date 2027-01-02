@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
+from StealthPlex.clock import browser_zone
+
 # Browsers that may run at the same time, for different sites; each needs about 0.5 GB.
 MOST_BROWSERS = max(1, min(3, (os.cpu_count() or 2) // 2))
 BROWSER_SLOTS = threading.BoundedSemaphore(MOST_BROWSERS)
@@ -181,17 +183,22 @@ def virtual_display() -> Iterator[Screen]:
 
 
 @contextmanager
-def open_window(headless: bool | None, *, chrome_first: bool = False) -> Iterator[Window]:
+def open_window(
+    headless: bool | None, proxy: str | None = None, *, chrome_first: bool = False
+) -> Iterator[Window]:
     """Pick Brave or Chrome and give it what it needs to open a window on this machine."""
+    zone = browser_zone(proxy)
+    env = {"TZ": zone} if zone else {}
     use_chrome = chrome_first and has_chrome()
     brave = None if use_chrome else preferred_browser(headless=bool(headless))
     if headless or not without_display():
-        yield Window(bool(headless), brave)
+        yield Window(bool(headless), brave, env=env)
     elif brave:
-        yield Window(False, brave, (*_QUIET_ARGS, *_IN_MEMORY_ARGS))
+        yield Window(False, brave, (*_QUIET_ARGS, *_IN_MEMORY_ARGS), env)
     else:
         with virtual_display() as screen:
-            yield Window(headless is None and not screen.visible, None, env=screen.env)
+            hidden = headless is None and not screen.visible
+            yield Window(hidden, None, env=screen.env | env)
 
 
 def with_params(url: str, params: dict[str, Any] | None) -> str:

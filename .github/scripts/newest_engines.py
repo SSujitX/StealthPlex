@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Raise the engine lower bounds in pyproject.toml to the newest stable PyPI versions."""
+"""Raise the engines in pyproject.toml, and the version of Chrome, to the newest stable ones."""
 
 from __future__ import annotations
 
@@ -19,6 +19,13 @@ MIN_RELEASE_AGE = timedelta(hours=24)
 # The newest Python 3.x in tests.yml; an engine may exclude later ones.
 NEWEST_PYTHON = 14
 PYPI_URL = "https://pypi.org/pypi/{name}/json"
+# The release of Chrome that most computers get is the first one.
+CHROME_URL = (
+    "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions/all/"
+    "releases?filter=endtime=none&order_by=fraction%20desc&pageSize=1"
+)
+CHROME_FILE = Path("StealthPlex/chrome.py")
+CHROME_LINE = re.compile(rb"(?m)^(CHROME_VERSION = )(\d+)")
 TIMEOUT = 20.0
 FINAL_VERSION = re.compile(r"^(\d+(?:\.\d+)*)(?:\.post(\d+))?$")
 REQUIREMENT = re.compile(
@@ -393,6 +400,29 @@ def all_newest(
     return found
 
 
+def update_chrome(
+    path: Path, *, write: bool = True, fetch: Callable[[str], dict[str, Any]] | None = None
+) -> list[tuple[str, str, str]]:
+    """Raise the version of Chrome that quick requests name; a lookup that fails can wait."""
+    if not path.is_file():
+        return []
+    text = path.read_bytes()
+    found = CHROME_LINE.search(text)
+    if found is None:
+        raise UpdateError(f"{path} has no CHROME_VERSION")
+    old = int(found.group(2))
+    try:
+        new = int((fetch or _get_json)(CHROME_URL)["releases"][0]["version"].split(".")[0])
+    except (UpdateError, LookupError, TypeError, ValueError, AttributeError) as exc:
+        print(f"warning: the version of Chrome is unknown: {exc}", file=sys.stderr)
+        return []
+    if new <= old:
+        return []
+    if write:
+        path.write_bytes(CHROME_LINE.sub(rb"\g<1>" + str(new).encode(), text, count=1))
+    return [("Chrome", str(old), str(new))]
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the update and print GITHUB_OUTPUT lines."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -409,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
             summary = ", ".join(f"{name} {new}" for name, _, new in found)
         else:
             updated = update(args.path, write=not args.no_write)
+            updated += update_chrome(args.path.parent / CHROME_FILE, write=not args.no_write)
             changed = bool(updated)
             summary = ", ".join(f"{name} {new}" for name, _, new in updated)
     except UpdateError as exc:
