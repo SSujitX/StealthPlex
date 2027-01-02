@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
 from StealthPlex.blocks import Block, BlockKind
+from StealthPlex.types import BROWSER_ENGINES
 
 if TYPE_CHECKING:
     from StealthPlex.response import Response
@@ -50,7 +51,7 @@ _CF_PAGE_MARKERS = (
 )
 # The whole body of Cloudflare's short error, also as a browser shows plain text.
 _CF_SHORT_ERROR_RE = re.compile(r"error(?:[ _]code)?:?\s*\d{4}")
-_HIDDEN_RE = re.compile(r"<(head|title|style|script)\b.*?</\1\s*>", re.DOTALL)
+_HIDDEN_RE = re.compile(r"<(head|title|style|script|noscript)\b.*?</\1\s*>", re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]*>")
 _HUMAN_CHECK_TITLES = ("denied", "human", "robot", "verif")
 # Cloudflare sends its 10xx error pages with these; 530 is handled on its own.
@@ -90,6 +91,9 @@ def detect_block(response: Response) -> Block | None:
         return None
 
     scan = form in ("html", "text", "missing")
+    fast = bool(headers) and response.engine not in BROWSER_ENGINES
+    if status < 400 and (not scan or (fast and _length(response) > _SMALL_PAGE)):
+        return None
     raw = _body_prefix(response) if scan or form == "json" else ""
     low = raw.lower()
 
@@ -105,13 +109,12 @@ def detect_block(response: Response) -> Block | None:
                 return _cf_code_block(code, retry_after)
         return None
 
-    if scan and status < 400 and headers:
+    if status < 400 and fast:
         # Some checks come with a success status, as a tiny page.
-        if len(raw) <= _SMALL_PAGE:
-            if _IMPERVA_FRAME_RE.search(low):
-                return Block("imperva", "challenge", retry_after=retry_after)
-            return _script_check(low, retry_after)
-    elif scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
+        if _IMPERVA_FRAME_RE.search(low):
+            return Block("imperva", "challenge", retry_after=retry_after)
+        return _script_check(low, retry_after)
+    if scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
         block = _cloudflare_body_block(low, status, headers, retry_after)
         if block is None:
             block = _vendor_body_block(low, status, retry_after)
@@ -146,6 +149,11 @@ def _content_form(content_type: str) -> str:
     if media == "application/json" or media.endswith("+json"):
         return "json"
     return "other"
+
+
+def _length(response: Response) -> int:
+    """Return about how long the body is."""
+    return len(response.text or response.content)
 
 
 def _body_prefix(response: Response) -> str:
@@ -226,16 +234,21 @@ def _challenge_block(low: str, retry_after: float | None) -> Block:
 
 
 def _is_open_challenge(low: str) -> bool:
-    """True for a challenge that grew large in a browser; an article only names its parts."""
+    """True for a challenge a browser shows; an article only names its parts."""
     return "_cf_chl_opt" in low and "/cdn-cgi/challenge-platform/h/" in low
+
+
+def _asks_for_a_human(low: str) -> bool:
+    """True if the title is the one of a check."""
+    title = _title_text(low) or ""
+    return any(word in title for word in _HUMAN_CHECK_TITLES)
 
 
 def _is_open_captcha(low: str) -> bool:
     """True for a DataDome or PerimeterX check that grew large in a browser."""
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return True
-    title = _title_text(low) or ""
-    return "px-captcha" in low and any(word in title for word in _HUMAN_CHECK_TITLES)
+    return "px-captcha" in low and _asks_for_a_human(low)
 
 
 def _cloudflare_body_block(
@@ -245,13 +258,16 @@ def _cloudflare_body_block(
     retry_after: float | None,
 ) -> Block | None:
     """Detect Cloudflare challenge and error pages in the lowered body."""
-    if "_cf_chl_opt" in low:
+    if _is_open_challenge(low) or (status >= 400 and "_cf_chl_opt" in low):
         return _challenge_block(low, retry_after)
-    if _from_cloudflare(headers, low) and _cf_code_allowed(low, status, headers):
+    if not _from_cloudflare(headers, low):
+        return None
+    if _cf_code_allowed(low, status, headers):
         code = _cf_error_code(low)
         if code is not None:
             return _cf_code_block(code, retry_after)
-    if "sorry, you have been blocked" in low:
+    named = status >= 400 or any(marker in low for marker in _CF_PAGE_MARKERS)
+    if named and "sorry, you have been blocked" in low:
         return Block("cloudflare", "denied", retry_after=retry_after)
     if status >= 400:
         title = _title_text(low)
@@ -308,7 +324,10 @@ def _vendor_body_block(low: str, status: int, retry_after: float | None) -> Bloc
     if bare or _IMPERVA_FRAME_RE.search(low):
         return Block("imperva", "challenge", retry_after=retry_after)
     for vendor, kind, needles in _SUBSTRING_RULES:
-        if any(needle in low for needle in needles):
+        if not any(needle in low for needle in needles):
+            continue
+        # A page about PerimeterX names its parts too.
+        if vendor != "perimeterx" or status >= 400 or _asks_for_a_human(low):
             return Block(vendor, kind, retry_after=retry_after)
     if "_pxappid" in low:
         title = _title_text(low)

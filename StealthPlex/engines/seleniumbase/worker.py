@@ -13,7 +13,8 @@ from typing import Any
 RESULT_PREFIX = "STEALTHPLEX_RESULT "
 # Starting the browser counts as time of the job.
 _STARTED = time.monotonic()
-_CHALLENGE = "_cf_chl_opt"
+# An open Cloudflare check has both; a page that explains it hardly ever does.
+_CHALLENGE = ("_cf_chl_opt", "/cdn-cgi/challenge-platform/")
 # Checks of other companies; their scripts load the real page once they are satisfied.
 _OTHER_CHECKS = (
     "awswafcookiedomainlist",
@@ -77,6 +78,11 @@ def _set_cookies(sb: Any, cookies: list[dict[str, Any]]) -> None:
     sb.loop.run_until_complete(sb.page.send(network.set_cookies(params)))
 
 
+def _is_challenge(source: str) -> bool:
+    """True while Cloudflare's check is open."""
+    return all(part in source for part in _CHALLENGE)
+
+
 def _is_other_check(sb: Any, source: str) -> bool:
     """True while the page is a check of another company, not a page that names one."""
     low = source[:200_000].lower()
@@ -99,12 +105,12 @@ def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
             source = sb.get_page_source() or source
             # A passed check loads the next page, maybe just while its source is read.
             whole = isinstance(opened, (int, float)) and opened > 0
-            if whole and _CHALLENGE not in source and sb.evaluate(_DOCUMENT_JS) == opened:
+            if whole and not _is_challenge(source) and sb.evaluate(_DOCUMENT_JS) == opened:
                 if time.monotonic() >= others_end or not _is_other_check(sb, source):
                     return source
         if time.monotonic() >= deadline:
             return source
-        if solve and _CHALLENGE in source and time.monotonic() >= next_click:
+        if solve and _is_challenge(source) and time.monotonic() >= next_click:
             with suppress(Exception):
                 sb.solve_captcha()
             next_click = time.monotonic() + 4.0

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 
@@ -82,10 +83,16 @@ def test_cloudflare_body_challenge() -> None:
 
 def test_cloudflare_browser_empty_headers() -> None:
     """A browser may return status 200 and empty headers for a challenge page."""
-    body = "<html><body><script>window._cf_chl_opt={cType:'managed'}</script></body></html>"
-    _expect(_response(status=200, headers={}, body=body), "cloudflare", "challenge")
-    body = "<html><body><script>window._cf_chl_opt={cType:'interactive'}</script></body></html>"
-    _expect(_response(status=200, headers={}, body=body), "cloudflare", "captcha")
+    script = (
+        "<script>window._cf_chl_opt={cType:'%s'};"
+        "a.src='/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1'</script>"
+    )
+    html = {"content-type": "text/html"}
+    for name, kind in (("managed", "challenge"), ("interactive", "captcha")):
+        _expect(_response(status=200, headers={}, body=script % name), "cloudflare", kind)
+        # Scrapling and camoucat also give the headers.
+        seen = replace(_response(status=200, headers=html, body=script % name), engine="camoucat")
+        _expect(seen, "cloudflare", kind)
 
 
 def test_cloudflare_jsd_script_is_not_block() -> None:
@@ -360,6 +367,8 @@ def test_checks_known_only_by_their_page() -> None:
     _expect(_response(status=202, headers=html, body=aws), "aws_waf", "challenge")
     _expect(_response(status=202, headers={}, body=aws), "aws_waf", "challenge")
     _expect(_response(status=429, headers={}, body=kasada), "kasada", "challenge")
+    hint = f"{kasada}<noscript>Please enable JavaScript</noscript>"
+    _expect(_response(status=200, headers=html, body=hint), "kasada", "challenge")
     shop = f"<h1>Shoes</h1><p>{'text ' * 20}</p>{kasada}"
     assert detect_block(_response(status=200, headers=html, body=shop)) is None
     assert detect_block(_response(status=200, headers=html, body=aws + "x" * 20_000)) is None
@@ -490,6 +499,18 @@ def test_normal_pages_behind_a_vendor() -> None:
         (404, "Error 1010", "text/plain"),
     ):
         assert detect_block(_cloudflare(status=status, body=body, content_type=form)) is None, body
+    for status, body in (
+        (404, "<title>Attention Required - Page Missing</title>"),
+        (404, "<h1>Not found</h1><p>Sorry, you have been blocked</p>"),
+    ):
+        nginx = {"content-type": "text/html", "server": "nginx"}
+        assert detect_block(_response(status=status, headers=nginx, body=body)) is None, body
+    for about in (
+        "<p>Cloudflare sets window._cf_chl_opt in its checks.</p>",
+        "<p>Then it says: Sorry, you have been blocked</p>",
+        "<style>#px-captcha{display:none}</style>",
+    ):
+        assert detect_block(_response(body=f"<title>Blog</title>{about}")) is None, about
     short = "<html><p>Error 1006: connection closed</p></html>"
     assert detect_block(_response(body=short)) is None
     order = _cloudflare(status=403, body="<p>Order error 1006</p>", content_type="text/html")
