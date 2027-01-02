@@ -65,14 +65,21 @@ def has_chrome() -> bool:
     return paths or any(shutil.which(command) for command in _CHROME_COMMANDS)
 
 
-def find_brave() -> str | None:
-    """Path of the Brave browser if it is installed in its normal place."""
+def installed_brave() -> str | None:
+    """Path of the Brave browser if the user installed it in its normal place."""
     if sys.platform == "win32":
         roots = (os.environ.get(name) for name in _WINDOWS_ROOTS)
         paths = [str(Path(root) / _BRAVE_ON_WINDOWS) for root in roots if root]
     else:
         paths = list(_BRAVE_PATHS)
     return next((path for path in paths if Path(path).exists()), None)
+
+
+def find_brave() -> str | None:
+    """Path of Brave: the one of the user, or else the one StealthPlex downloaded."""
+    from StealthPlex.provision import find_managed_brave
+
+    return installed_brave() or find_managed_brave()
 
 
 def preferred_browser(*, headless: bool) -> str | None:

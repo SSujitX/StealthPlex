@@ -521,24 +521,24 @@ def test_window_needs_a_screen_or_xvfb() -> None:
 
 
 def test_status_names_the_browsers() -> None:
-    """The status command lists the browsers and advises Brave only on Linux."""
-    for platform, chrome, brave, expected in (
-        ("win32", True, None, "browsers       Chrome"),
-        ("win32", False, None, "browsers       none"),
-        ("linux", True, "/opt/brave.com/brave/brave", "browsers       Chrome, Brave"),
+    """The status command lists the browsers and says when one is set up by itself."""
+    brave, own = "/opt/brave.com/brave/brave", "/home/me/.stealthplex/browsers/brave-1/brave"
+    for platform, chrome, installed, managed, expected, advice in (
+        ("win32", True, None, None, "Browsers: Chrome", False),
+        ("win32", False, None, None, "Browsers: none", True),
+        ("linux", True, None, None, "Browsers: Chrome", True),
+        ("linux", True, brave, None, "Browsers: Chrome, Brave", False),
+        ("linux", False, None, own, "Browsers: Brave set up by StealthPlex", False),
     ):
         with (
             mock.patch.object(install_mod.sys, "platform", platform),
             mock.patch.object(install_mod, "has_chrome", return_value=chrome),
-            mock.patch.object(install_mod, "find_brave", return_value=brave),
+            mock.patch.object(install_mod, "installed_brave", return_value=installed),
+            mock.patch.object(install_mod, "find_managed_brave", return_value=managed),
         ):
-            assert install_mod.browser_line() == expected
-    with (
-        mock.patch.object(install_mod.sys, "platform", "linux"),
-        mock.patch.object(install_mod, "has_chrome", return_value=True),
-        mock.patch.object(install_mod, "find_brave", return_value=None),
-    ):
-        assert "install Brave" in install_mod.browser_line()
+            line = install_mod.browser_line()
+        assert line.startswith(expected), line
+        assert ("python -m StealthPlex install" in line) is advice, line
 
 
 def test_seleniumbase_proxy_formats_and_errors() -> None:

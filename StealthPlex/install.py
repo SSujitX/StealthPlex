@@ -15,7 +15,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from StealthPlex.browsers import find_brave, has_chrome
+from StealthPlex.browsers import has_chrome, installed_brave
 from StealthPlex.engines.camoucat.engine import (
     camoucat_marker_path,
     current_env_camoucat_version,
@@ -24,7 +24,11 @@ from StealthPlex.engines.camoucat.engine import (
     managed_camoucat_python,
     managed_env_camoucat_version,
 )
+from StealthPlex.exceptions import BrowserUnavailable
+from StealthPlex.progress import Messages
+from StealthPlex.provision import ensure_browser, find_managed_brave
 
+_UPGRADE = "pip install --upgrade StealthPlex"
 CAMOUCAT_PACKAGE_SPEC = "camoucat>=0.5.13"
 CAMOUCAT_DOWNLOAD_BYTES = 1_750_000_000
 CAMOUCAT_UNPACKED_BYTES = 3_500_000_000
@@ -220,6 +224,17 @@ def install_camoucat(
     return 0
 
 
+def install_browser() -> int:
+    """Set up the browser now, so that no request has to wait for it."""
+    try:
+        ensure_browser(Messages(True))
+    except BrowserUnavailable as exc:
+        print(f"Error: {exc}")
+        return 1
+    print(f"Ready. {browser_line()}")
+    return 0
+
+
 def install_scrapling(
     *,
     run_fn: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
@@ -227,7 +242,7 @@ def install_scrapling(
 ) -> int:
     """Install Patchright Chromium for Scrapling without deleting other browsers."""
     if find_spec("patchright") is None:
-        print("Error: patchright is not installed; run: uv sync --extra scrapling")
+        print("Error: patchright is missing; run: pip install --upgrade StealthPlex")
         return 1
 
     env = dict(os.environ)
@@ -271,16 +286,16 @@ def _dist_version(
 def collect_status() -> list[EngineStatus]:
     """Gather fast install status for every StealthPlex engine."""
     specs = (
-        ("curl_cffi", "curl-cffi", ("curl_cffi",), "uv sync --extra curl_cffi"),
-        ("wreq", "wreq", ("wreq",), "uv sync --extra wreq"),
-        ("cloudscraper", "cloudscraper", ("cloudscraper",), "uv sync --extra cloudscraper"),
+        ("curl_cffi", "curl-cffi", ("curl_cffi",), _UPGRADE),
+        ("wreq", "wreq", ("wreq",), _UPGRADE),
+        ("cloudscraper", "cloudscraper", ("cloudscraper",), "pip install StealthPlex[cloudscraper]"),
         (
             "scrapling",
             "scrapling",
             ("scrapling", "patchright"),
-            "uv sync --extra scrapling && python -m StealthPlex install scrapling",
+            _UPGRADE,
         ),
-        ("seleniumbase", "seleniumbase", ("seleniumbase",), "uv sync --extra seleniumbase"),
+        ("seleniumbase", "seleniumbase", ("seleniumbase",), _UPGRADE),
     )
     rows: list[EngineStatus] = []
     for engine_id, dist_name, mod_names, cmd in specs:
@@ -300,11 +315,16 @@ def collect_status() -> list[EngineStatus]:
 
 
 def browser_line() -> str:
-    """Name the browsers found on this machine, and Brave as advice for Linux."""
-    found = [name for name, ok in (("Chrome", has_chrome()), ("Brave", find_brave())) if ok]
-    line = f"browsers       {', '.join(found) or 'none'}"
-    if sys.platform.startswith("linux") and "Brave" not in found:
-        line += " (Cloudflare refuses Chrome on Linux servers, install Brave: brave.com/linux)"
+    """Name the browsers found on this machine, and say how to get the right one."""
+    places = (
+        ("Chrome", has_chrome()),
+        ("Brave", installed_brave()),
+        ("Brave set up by StealthPlex", find_managed_brave()),
+    )
+    found = [name for name, there in places if there]
+    line = f"Browsers: {', '.join(found) or 'none'}"
+    if not found or (sys.platform.startswith("linux") and found == ["Chrome"]):
+        line += " (Brave is set up when a site needs it, or now: python -m StealthPlex install)"
     return line
 
 

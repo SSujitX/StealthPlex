@@ -5,24 +5,31 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from StealthPlex.install import cmd_status, install_camoucat, install_scrapling
+from StealthPlex.install import (
+    cmd_status,
+    install_browser,
+    install_camoucat,
+    install_scrapling,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     """Build argument parser for install and status subcommands."""
     parser = argparse.ArgumentParser(
         prog="python -m StealthPlex",
-        description="Manage StealthPlex browser engines and check install status.",
+        description="Set up the browser of StealthPlex before the first request needs it.",
     )
     sub = parser.add_subparsers(dest="command")
 
-    install_parser = sub.add_parser("install", help="Install a browser engine explicitly.")
+    install_parser = sub.add_parser("install", help="Set up the browser now.")
     install_parser.add_argument(
         "target",
-        help="Engine to install: camoucat or scrapling.",
+        nargs="?",
+        default="browser",
+        help="For experts: camoucat, or scrapling for its own Chromium.",
     )
 
-    sub.add_parser("status", help="Show install status for all engines.")
+    sub.add_parser("status", help="Show what is installed.")
     return parser
 
 
@@ -38,17 +45,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "status":
         return cmd_status()
     if args.command == "install":
+        if args.target == "browser":
+            return install_browser()
         if args.target == "camoucat":
             return install_camoucat()
         if args.target == "scrapling":
             return install_scrapling()
         print(
             f"Error: unknown install target {args.target!r} "
-            "(expected 'camoucat' or 'scrapling')."
+            "(expected nothing, 'camoucat' or 'scrapling')."
         )
         return 1
 
-    print("Error: expected subcommand 'install <camoucat|scrapling>' or 'status'.")
+    print("Error: expected 'install' or 'status'.")
     return 1
 
 

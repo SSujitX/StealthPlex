@@ -14,6 +14,15 @@ class EngineUnavailable(StealthPlexError):
         super().__init__(f"engine {engine!r} unavailable: {reason}")
 
 
+class BrowserUnavailable(EngineUnavailable):
+    """No browser could be set up on this machine; the text says what helps."""
+
+    def __init__(self, reason: str) -> None:
+        StealthPlexError.__init__(self, reason)
+        self.engine = "browser"
+        self.reason = reason
+
+
 class EngineNotImplemented(StealthPlexError):
     """Engine id has no adapter yet."""
 

@@ -14,12 +14,18 @@ from StealthPlex.cookies import domain_matches, host_of, request_cookies
 from StealthPlex.detect import detect_block
 from StealthPlex.engines.base import Engine
 from StealthPlex.engines.registry import create_engine, installed_engine_ids
-from StealthPlex.exceptions import EngineUnavailable, EscalationExhausted, FetchError
+from StealthPlex.exceptions import (
+    BrowserUnavailable,
+    EngineUnavailable,
+    EscalationExhausted,
+    FetchError,
+)
 from StealthPlex.fallback import resolve_fallback_chain
 from StealthPlex.headers import natural_headers
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import classify_error, followed_redirect, redact
 from StealthPlex.passbook import Passbook
+from StealthPlex.progress import Messages
 from StealthPlex.response import Response
 from StealthPlex.session import EXIT_COOKIES, Pass, Session
 from StealthPlex.steps import Flow, Pause, Send, Take, Work
@@ -30,6 +36,15 @@ log = logging.getLogger("StealthPlex")
 _SAFE_TO_REPEAT = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 _RETRY_PAUSE = 0.3
 _LEAST_BROWSER_SECONDS = 10.0
+_VENDOR_NAMES = {
+    "akamai": "Akamai",
+    "aws_waf": "AWS",
+    "cloudflare": "Cloudflare",
+    "datadome": "DataDome",
+    "imperva": "Imperva",
+    "kasada": "Kasada",
+    "perimeterx": "PerimeterX",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +68,7 @@ class _Trail:
     unreachable: bool = False
     browser_seconds: float = 0.0
     used_pass: Pass | None = None
+    vendor: str = ""
 
 
 class Router:
@@ -66,8 +82,10 @@ class Router:
         headless: bool | None = None,
         browser_timeout: float = 90.0,
         remember: bool = True,
+        progress: bool | None = None,
     ) -> None:
         """Init client; browser_timeout is what all browsers of one request share."""
+        self._messages = Messages(progress)
         self._session = Session(Passbook() if remember else None)
         self._fallback_explicit = fallback
         self._proxy = proxy
@@ -79,7 +97,8 @@ class Router:
     def _flow(self, method: str, url: str, kwargs: dict[str, Any]) -> Flow[Response]:
         """Go through the engines until the page is there or nothing can help."""
         job = self._job(method, url, kwargs)
-        chain = self._chain(job.browser_options["headless"])
+        headless = job.browser_options["headless"]
+        chain = self._chain(headless)
         if not chain:
             raise EngineUnavailable("any", "no engine is installed")
         fast = [e for e in chain if not self._is_browser(e)]
@@ -91,7 +110,13 @@ class Router:
 
         trail = _Trail(browser_seconds=self._browser_timeout)
         last: Response | None = None
+        ready = False
         while steps:
+            if not (ready or trail.unreachable) and self._is_browser(steps[0]):
+                ready = True
+                yield from self._get_browser(job, trail)
+                if self._fallback_explicit is None:
+                    steps = deque(e for e in self._chain(headless) if self._is_browser(e))
             engine_id = steps.popleft()
             browser = self._is_browser(engine_id)
             if browser and trail.unreachable:
@@ -111,6 +136,7 @@ class Router:
             last = response
             if response.block is None:
                 return response
+            trail.vendor = _VENDOR_NAMES.get(response.block.vendor, trail.vendor)
             log.debug("%s: %s", engine_id, response.block)
             step = response.block.next_step
             if step in ("new_ip", "wait") or (browser and step == "next_engine"):
@@ -123,6 +149,19 @@ class Router:
         if last is not None:
             return last
         raise EscalationExhausted(url, trail.attempts, trail.errors)
+
+    def _get_browser(self, job: _Job, trail: _Trail) -> Flow[None]:
+        """Have a browser on this machine; only the very first time this takes a while."""
+        # Loaded late: most requests never need it.
+        from StealthPlex.provision import ensure_browser
+
+        headless = job.browser_options["headless"]
+        try:
+            yield Work(lambda: ensure_browser(self._messages, window=not headless))
+        except BrowserUnavailable as exc:
+            trail.errors["browser"] = str(exc)
+        # A new browser may change the best order.
+        self._chains.pop(headless, None)
 
     @staticmethod
     def _may_resend(job: _Job, response: Response) -> bool:
@@ -290,6 +329,20 @@ class Router:
         self, engine_id: EngineId, job: _Job, trail: _Trail, seconds: float
     ) -> Flow[Response | None]:
         """Open the URL in one browser and keep its pass; None when the browser failed."""
+        host = host_of(job.url)
+        check = f"{trail.vendor} check, opening a browser" if trail.vendor else "opening a browser"
+        with self._messages.step(f"{host}: {check}") as step:
+            page = yield from self._visit(engine_id, job, trail, seconds)
+            if page is None or page.blocked:
+                step.failed(f"{host}: the browser did not get the page")
+            else:
+                step.done(f"{host}: {'check passed' if trail.vendor else 'page opened'}")
+        return page
+
+    def _visit(
+        self, engine_id: EngineId, job: _Job, trail: _Trail, seconds: float
+    ) -> Flow[Response | None]:
+        """Load the page in the browser and learn its cookies and identity."""
         trail.attempts.append(engine_id)
         host, earned = host_of(job.url), self._session.pass_for(job.url, job.proxy)
         # A pass helps only the browser that earned it.

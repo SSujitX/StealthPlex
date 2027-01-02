@@ -284,8 +284,14 @@ class StepHandle:
         self._done_text = text
 
     def failed(self, text: str) -> None:
-        """Override the final line text when the step fails."""
+        """End the step as failed with this line, also when nothing is raised."""
         self._failed_text = text
+
+    def ending(self, stream: Any, raised: bool, elapsed: str) -> tuple[str, str]:
+        """Return the last line and its colour."""
+        bad = raised or self._failed_text is not None
+        text = (self._failed_text if bad else self._done_text) or self._initial
+        return f"{_signs(stream)[bad]} {text}  {elapsed}", "red" if bad else "green"
 
 
 class Messages:
@@ -360,11 +366,7 @@ class Messages:
                 raise
             finally:
                 elapsed = _format_duration(time.monotonic() - started)
-                ok_sign, fail_sign = _signs(stream)
-                final = (handle._failed_text if failed else handle._done_text) or text
-                sign = fail_sign if failed else ok_sign
-                style = "red" if failed else "green"
-                line = f"{sign} {final}  {elapsed}"
+                line, style = handle.ending(stream, failed, elapsed)
                 with _GLOBAL_LOCK:
                     if hub is not None:
                         if task_id is not None:
@@ -386,11 +388,8 @@ class Messages:
             raise
         finally:
             elapsed = _format_duration(time.monotonic() - started)
-            ok_sign, fail_sign = _signs(stream)
-            final = (handle._failed_text if failed else handle._done_text) or text
-            sign = fail_sign if failed else ok_sign
             with _GLOBAL_LOCK:
-                _write_plain(stream, f"{sign} {final}  {elapsed}")
+                _write_plain(stream, handle.ending(stream, failed, elapsed)[0])
 
     @contextmanager
     def download(

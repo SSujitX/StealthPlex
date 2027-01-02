@@ -20,7 +20,8 @@ from typing import Any
 from unittest import mock
 
 import StealthPlex.provision as provision
-from StealthPlex.exceptions import EngineUnavailable, FetchError
+from StealthPlex.exceptions import BrowserUnavailable, EngineUnavailable, FetchError
+from StealthPlex.processes import STOP
 from StealthPlex.progress import Messages
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -506,7 +507,7 @@ def test_renewal_after_21_days_and_failed_renewal_cooldown() -> None:
             with (
                 mock.patch.object(provision.sys, "platform", "win32"),
                 mock.patch.object(provision, "has_chrome", return_value=False),
-                mock.patch.object(provision, "find_brave", return_value=None),
+                mock.patch.object(provision, "installed_brave", return_value=None),
                 mock.patch.object(provision, "install_brave", side_effect=_failing_install),
             ):
                 provision.ensure_browser(Messages(enabled=False))
@@ -524,7 +525,7 @@ def test_renewal_after_21_days_and_failed_renewal_cooldown() -> None:
                 mock.patch.object(provision, "RELEASES_BASE_URL", srv.base_url),
                 mock.patch.object(provision.sys, "platform", sys.platform),
                 mock.patch.object(provision, "has_chrome", return_value=False),
-                mock.patch.object(provision, "find_brave", return_value=None),
+                mock.patch.object(provision, "installed_brave", return_value=None),
                 mock.patch.object(provision, "missing_linux_parts", return_value=[]),
             ):
                 provision.ensure_browser(Messages(enabled=False))
@@ -629,6 +630,7 @@ def test_linux_package_selection_apt_and_dnf_and_root_install() -> None:
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     with (
+        _temp_home(),
         mock.patch.object(provision.shutil, "which", apt_bins.get),
         mock.patch.object(provision.os, "geteuid", create=True, return_value=0),
         mock.patch.object(provision.subprocess, "run", side_effect=_record_run),
@@ -653,6 +655,7 @@ def test_linux_package_selection_apt_and_dnf_and_root_install() -> None:
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     with (
+        _temp_home(),
         mock.patch.object(provision.shutil, "which", dnf_bins.get),
         mock.patch.object(provision.os, "geteuid", create=True, return_value=0),
         mock.patch.object(provision.subprocess, "run", side_effect=_record_dnf),
@@ -685,7 +688,7 @@ def test_not_root_raises_exact_command_and_never_calls_sudo() -> None:
             try:
                 provision.install_linux_parts(pkgs, Messages(enabled=False))
             except EngineUnavailable as exc:
-                assert exc.engine == "seleniumbase"
+                assert exc.engine == "browser"
                 assert expected in str(exc), str(exc)
             else:
                 raise AssertionError(f"non-root {mgr} must raise EngineUnavailable")
@@ -699,7 +702,7 @@ def test_no_download_alpine_unknown_cpu_and_chrome_fallback() -> None:
         with (
             mock.patch.dict(os.environ, {"STEALTHPLEX_NO_DOWNLOAD": "1"}, clear=False),
             mock.patch.object(provision, "has_chrome", return_value=False),
-            mock.patch.object(provision, "find_brave", return_value=None),
+            mock.patch.object(provision, "installed_brave", return_value=None),
             mock.patch.object(provision, "install_brave") as inst,
         ):
             try:
@@ -715,12 +718,17 @@ def test_no_download_alpine_unknown_cpu_and_chrome_fallback() -> None:
         with (
             mock.patch.dict(os.environ, {"STEALTHPLEX_NO_DOWNLOAD": "1"}, clear=False),
             mock.patch.object(provision.sys, "platform", "linux"),
-            mock.patch.object(provision, "find_brave", return_value="/opt/brave/brave"),
+            mock.patch.object(provision, "installed_brave", return_value="/opt/brave/brave"),
             mock.patch.object(provision, "missing_linux_parts", return_value=["xvfb"]),
-            mock.patch.object(provision, "install_linux_parts") as pkg_inst,
+            mock.patch.object(provision.subprocess, "run") as command,
         ):
-            provision.ensure_browser(Messages(enabled=False))
-            assert pkg_inst.call_count == 0
+            try:
+                provision.ensure_browser(Messages(enabled=False))
+            except BrowserUnavailable as exc:
+                assert "xvfb" in str(exc), str(exc)
+            else:
+                raise AssertionError("missing packages must be named")
+            assert command.call_count == 0
 
     # 3. Alpine/musl raises clear EngineUnavailable without attempting download.
     with _temp_home():
@@ -729,7 +737,7 @@ def test_no_download_alpine_unknown_cpu_and_chrome_fallback() -> None:
             mock.patch.object(provision.platform, "machine", return_value="x86_64"),
             mock.patch.object(provision, "_is_musl_linux", return_value=True),
             mock.patch.object(provision, "has_chrome", return_value=False),
-            mock.patch.object(provision, "find_brave", return_value=None),
+            mock.patch.object(provision, "installed_brave", return_value=None),
         ):
             try:
                 provision.ensure_browser(Messages(enabled=False))
@@ -745,7 +753,7 @@ def test_no_download_alpine_unknown_cpu_and_chrome_fallback() -> None:
             mock.patch.object(provision.platform, "machine", return_value="riscv64"),
             mock.patch.object(provision, "_is_musl_linux", return_value=False),
             mock.patch.object(provision, "has_chrome", return_value=False),
-            mock.patch.object(provision, "find_brave", return_value=None),
+            mock.patch.object(provision, "installed_brave", return_value=None),
         ):
             try:
                 provision.ensure_browser(Messages(enabled=False))
@@ -763,7 +771,7 @@ def test_no_download_alpine_unknown_cpu_and_chrome_fallback() -> None:
             mock.patch.object(provision.platform, "machine", return_value="x86_64"),
             mock.patch.object(provision, "_is_musl_linux", return_value=False),
             mock.patch.object(provision, "has_chrome", return_value=True),
-            mock.patch.object(provision, "find_brave", return_value=None),
+            mock.patch.object(provision, "installed_brave", return_value=None),
             mock.patch.object(provision, "install_brave", side_effect=FetchError("offline")),
         ):
             provision.ensure_browser(msg)
@@ -783,6 +791,96 @@ def test_no_download_alpine_unknown_cpu_and_chrome_fallback() -> None:
             elapsed_ms = (time.perf_counter() - started) * 1000
             assert chrome_check.call_count == 1
             assert elapsed_ms < 5.0, f"cached ensure_browser too slow: {elapsed_ms:.2f}ms"
+
+
+def test_failed_setup_is_not_tried_again_at_once() -> None:
+    """Many requests share one failed setup, and later ones try again."""
+    with (
+        _temp_home(),
+        mock.patch.object(provision, "has_chrome", return_value=False),
+        mock.patch.object(provision, "installed_brave", return_value=None),
+        mock.patch.object(provision, "install_brave", side_effect=FetchError("offline")) as setup,
+    ):
+        text = io.StringIO()
+        for _ in range(3):
+            try:
+                provision.ensure_browser(Messages(stream=text))
+            except BrowserUnavailable as exc:
+                assert "offline" in str(exc)
+            else:
+                raise AssertionError("a failed setup must be reported")
+        assert setup.call_count == 1 and text.getvalue().count("offline") == 1
+        provision._CHECKED = {key: (0.0, text) for key, (_, text) in provision._CHECKED.items()}
+        with mock.patch.object(provision, "_TRY_AGAIN_AFTER", 0.0):
+            try:
+                provision.ensure_browser(Messages(enabled=False))
+            except BrowserUnavailable:
+                pass
+        assert setup.call_count == 2
+
+
+def test_parallel_requests_share_one_setup() -> None:
+    """Requests for different sites wait for the same browser, and only one sets it up."""
+    with (
+        _temp_home(),
+        mock.patch.object(provision, "has_chrome", return_value=False),
+        mock.patch.object(provision, "installed_brave", return_value=None),
+        mock.patch.object(provision, "missing_linux_parts", return_value=[]),
+        mock.patch.object(
+            provision, "install_brave", side_effect=lambda _: time.sleep(0.3) or "brave"
+        ) as setup,
+    ):
+        quiet = Messages(enabled=False)
+        threads = [
+            threading.Thread(target=provision.ensure_browser, args=(quiet,)) for _ in range(5)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert setup.call_count == 1
+
+
+def test_cancelled_task_stops_the_download() -> None:
+    """A cancelled async task ends the download, leaves no file and blocks nobody."""
+    srv = _ReleaseFixture()
+    asset, data, sha = _valid_brave_zip("1.101.68", payload_size=2_000_000)
+    srv.add_release("1.101.68", asset, data, sha)
+    srv.start()
+    stop = threading.Event()
+    token = STOP.set(stop)
+    try:
+        with _temp_home() as home:
+            stop.set()
+            try:
+                provision.install_brave(
+                    Messages(enabled=False), base_url=srv.base_url, timeout=5.0
+                )
+            except FetchError as exc:
+                assert "cancelled" in str(exc)
+            else:
+                raise AssertionError("a cancelled download must stop")
+            rest = [path.name for path in (home / "browsers").iterdir()]
+            assert rest == [provision.LOCK_FILENAME], rest
+            stop.clear()
+            assert provision.install_brave(
+                Messages(enabled=False), base_url=srv.base_url, timeout=5.0
+            )
+    finally:
+        STOP.reset(token)
+        srv.stop()
+
+
+def test_hidden_browser_needs_no_screen() -> None:
+    """Xvfb is asked for only when the browser opens a window."""
+    with (
+        mock.patch.object(provision.sys, "platform", "linux"),
+        mock.patch.object(provision, "without_display", return_value=True),
+        mock.patch.object(provision.shutil, "which", return_value=None),
+        mock.patch.object(provision, "_has_any_linux_fonts", return_value=True),
+    ):
+        assert provision.missing_linux_parts("/opt/brave") == ["xvfb"]
+        assert provision.missing_linux_parts("/opt/brave", window=False) == []
 
 
 def test_messages_non_tty_tty_cp1252_none_and_threads() -> None:
@@ -1002,6 +1100,10 @@ def main() -> None:
     test_linux_package_selection_apt_and_dnf_and_root_install()
     test_not_root_raises_exact_command_and_never_calls_sudo()
     test_no_download_alpine_unknown_cpu_and_chrome_fallback()
+    test_failed_setup_is_not_tried_again_at_once()
+    test_parallel_requests_share_one_setup()
+    test_cancelled_task_stops_the_download()
+    test_hidden_browser_needs_no_screen()
     test_messages_non_tty_tty_cp1252_none_and_threads()
     test_running_old_copy_is_preserved_during_cleanup()
     print("Provision and progress tests passed.")

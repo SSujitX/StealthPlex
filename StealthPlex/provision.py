@@ -27,9 +27,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from StealthPlex.browsers import find_brave, has_chrome, without_display
-from StealthPlex.engines.camoucat.engine import parse_version_tuple, stealthplex_home
-from StealthPlex.exceptions import EngineUnavailable, FetchError, StealthPlexError
+from StealthPlex.browsers import has_chrome, installed_brave, without_display
+from StealthPlex.engines.camoucat.engine import parse_version_tuple
+from StealthPlex.exceptions import BrowserUnavailable, FetchError, StealthPlexError
+from StealthPlex.home import stealthplex_home
+from StealthPlex.processes import STOP
 from StealthPlex.progress import Messages
 
 RELEASES_BASE_URL = "https://github.com/brave/brave-browser/releases"
@@ -39,7 +41,7 @@ _DEFAULT_RELEASES_BASE_URL = RELEASES_BASE_URL
 _DEFAULT_VERSIONS_BASE_URL = VERSIONS_BASE_URL
 _DEFAULT_RELEASE_NOTES_URL = RELEASE_NOTES_URL
 
-USER_AGENT = "Mozilla/5.0 (compatible; StealthPlex)"
+USER_AGENT = "Mozilla/5.0"
 MARKER_FILENAME = ".stealthplex_brave.json"
 UPDATE_STATE_FILENAME = ".update_attempt.json"
 LOCK_FILENAME = ".install.lock"
@@ -57,8 +59,11 @@ _PLAIN_VERSION_RE = re.compile(r"\bv?(\d+\.\d+\.\d+)\b")
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
 _LDD_MISSING_RE = re.compile(r"^\s*(\S+)\s+=>\s+not found\b")
 
-_CACHE_LOCK = threading.Lock()
-_READY_CACHE: set[tuple[Path, str]] = set()
+# What ensure_browser() found: until when it counts, and the problem if there was one.
+_CHECKED: dict[tuple[Path, bool], tuple[float, str | None]] = {}
+_CHECK_AGAIN_AFTER = 24 * 60 * 60.0
+_TRY_AGAIN_AFTER = 10 * 60.0
+_SETUP_LOCK = threading.Lock()
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[Path, threading.Lock] = {}
 
@@ -309,9 +314,19 @@ def _no_download() -> bool:
 
 
 def reset_browser_cache() -> None:
-    """Clear the process-local positive ensure_browser() cache."""
-    with _CACHE_LOCK:
-        _READY_CACHE.clear()
+    """Forget what ensure_browser() found before."""
+    _CHECKED.clear()
+
+
+class _Cancelled(FetchError):
+    """The task that wanted the browser was cancelled."""
+
+
+def _stop_if_cancelled() -> None:
+    """End the setup when the async task that started it was cancelled."""
+    stop = STOP.get()
+    if stop is not None and stop.is_set():
+        raise _Cancelled("cancelled")
 
 
 def _is_musl_linux() -> bool:
@@ -355,9 +370,8 @@ def _platform_spec() -> _PlatformSpec:
                 "release-windows-x86.version",
                 "brave.exe",
             )
-        raise EngineUnavailable(
-            "seleniumbase",
-            f"no managed Brave build is available for Windows CPU {machine!r}",
+        raise BrowserUnavailable(
+            f"there is no Brave to download for Windows CPU {machine!r}",
         )
 
     if sys.platform == "darwin":
@@ -376,17 +390,15 @@ def _platform_spec() -> _PlatformSpec:
                 "release-macos-x64.version",
                 program,
             )
-        raise EngineUnavailable(
-            "seleniumbase",
-            f"no managed Brave build is available for macOS CPU {machine!r}",
+        raise BrowserUnavailable(
+            f"there is no Brave to download for macOS CPU {machine!r}",
         )
 
     if sys.platform.startswith("linux"):
         if _is_musl_linux():
-            raise EngineUnavailable(
-                "seleniumbase",
-                "managed Brave requires glibc and does not run on Alpine/musl Linux; "
-                "use a glibc-based Linux distribution such as Debian or Ubuntu",
+            raise BrowserUnavailable(
+                "browsers do not run on Alpine Linux (musl); use Debian or Ubuntu, "
+                "for example python:3.13-slim"
             )
         if machine in ("x86_64", "amd64"):
             return _PlatformSpec(
@@ -402,14 +414,12 @@ def _platform_spec() -> _PlatformSpec:
                 "release-linux-arm64.version",
                 "brave",
             )
-        raise EngineUnavailable(
-            "seleniumbase",
-            f"no managed Brave build is available for Linux CPU {machine!r}",
+        raise BrowserUnavailable(
+            f"there is no Brave to download for Linux CPU {machine!r}",
         )
 
-    raise EngineUnavailable(
-        "seleniumbase",
-        f"no managed Brave build is available for platform {sys.platform!r}",
+    raise BrowserUnavailable(
+        f"there is no Brave to download for platform {sys.platform!r}",
     )
 
 
@@ -505,6 +515,7 @@ def _install_lock(browsers_dir: Path) -> Iterator[None]:
                         locked = True
                         break
                     except OSError:
+                        _stop_if_cancelled()
                         time.sleep(0.05)
             else:
                 import fcntl
@@ -515,6 +526,7 @@ def _install_lock(browsers_dir: Path) -> Iterator[None]:
                         locked = True
                         break
                     except BlockingIOError:
+                        _stop_if_cancelled()
                         time.sleep(0.05)
             yield
         finally:
@@ -778,6 +790,7 @@ def _download_with_resume(
                         chunk = resp.read(CHUNK_SIZE)
                         if not chunk:
                             break
+                        _stop_if_cancelled()
                         fh.write(chunk)
                         written += len(chunk)
                         if written > reported_bytes:
@@ -1192,6 +1205,8 @@ def _maybe_renew_brave(copy: _ManagedCopy, messages: Messages) -> str:
         return str(copy.program)
     try:
         updated = install_brave(messages)
+    except _Cancelled:
+        raise
     except Exception:
         _record_renew_failure(now)
         return str(copy.program)
@@ -1299,7 +1314,7 @@ def _lib_key(so_name: str) -> str:
     return so_name[: idx + 3] if idx != -1 else so_name
 
 
-def missing_linux_parts(program: str | Path) -> list[str]:
+def missing_linux_parts(program: str | Path, *, window: bool = True) -> list[str]:
     """Return distro packages missing on Linux to run program in a window."""
     if not sys.platform.startswith("linux"):
         return []
@@ -1314,7 +1329,7 @@ def missing_linux_parts(program: str | Path) -> list[str]:
         if pkg and pkg not in parts:
             parts.append(pkg)
 
-    if without_display() and shutil.which("Xvfb") is None:
+    if window and without_display() and shutil.which("Xvfb") is None:
         xvfb_candidates = _LINUX_XVFB_PACKAGES.get(pkg_manager, ("xvfb",))
         _add(_pick_package(pkg_manager, xvfb_candidates))
 
@@ -1373,43 +1388,33 @@ def install_linux_parts(parts: Sequence[str], messages: Messages | None = None) 
     one_liner = _linux_install_command_text(pkg_manager, items)
 
     if _no_download():
-        raise EngineUnavailable(
-            "seleniumbase",
-            "missing Linux browser dependencies and STEALTHPLEX_NO_DOWNLOAD=1; "
-            f"run:\n  {one_liner}",
+        raise BrowserUnavailable(
+            f"the browser needs system packages and STEALTHPLEX_NO_DOWNLOAD is set; "
+            f"run:\n  {one_liner}"
         )
 
     is_root = hasattr(os, "geteuid") and os.geteuid() == 0
     if not is_root:
-        raise EngineUnavailable(
-            "seleniumbase",
-            f"missing Linux browser dependencies (not running as root); run:\n  {one_liner}",
+        raise BrowserUnavailable(
+            "the browser needs system packages, which only an administrator can install; "
+            f"run:\n  {one_liner}"
         )
 
     if pkg_manager is None:
-        raise EngineUnavailable(
-            "seleniumbase",
+        raise BrowserUnavailable(
             f"no supported Linux package manager found; {one_liner}",
         )
 
-    with msg.step(f"Installing Linux browser packages ({len(items)})", important=True) as step:
+    with (
+        _install_lock(_browsers_dir()),
+        msg.step(f"Installing {len(items)} system packages", important=True) as step,
+    ):
         if pkg_manager == "apt":
             env = dict(os.environ)
             env["DEBIAN_FRONTEND"] = "noninteractive"
-            upd = subprocess.run(
-                ["apt-get", "update"],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if upd.returncode != 0:
-                detail = (upd.stderr or upd.stdout or "").strip()
-                step.failed("apt-get update failed")
-                raise EngineUnavailable(
-                    "seleniumbase",
-                    f"apt-get update failed (exit {upd.returncode}): {detail}",
-                )
+            # One broken source of the user must not stop the rest, so the result is ignored.
+            update = ["apt-get", "update"]
+            subprocess.run(update, env=env, capture_output=True, text=True, check=False)
             resolved = [
                 _pick_package("apt", _APT_T64_MAP[p]) if p in _APT_T64_MAP else p
                 for p in items
@@ -1430,85 +1435,76 @@ def install_linux_parts(parts: Sequence[str], messages: Messages | None = None) 
             res = subprocess.run(cmd, capture_output=True, text=True, check=False)
 
         if res.returncode != 0:
-            detail = (res.stderr or res.stdout or "").strip()
+            detail = (res.stderr or res.stdout or "").strip()[-400:]
             step.failed("Linux package install failed")
-            raise EngineUnavailable(
-                "seleniumbase",
-                f"package install failed (exit {res.returncode}): {detail}",
+            raise BrowserUnavailable(
+                f"package install failed (exit {res.returncode}): {detail}; run:\n  {one_liner}"
             )
-        step.done(f"Installed {len(items)} Linux browser packages")
+        step.done(f"Installed {len(items)} system packages")
 
 
-def ensure_browser(messages: Messages | None = None) -> None:
-    """Ensure a working browser (and Linux display/libs) is ready; fast once verified."""
-    cache_key = (stealthplex_home(), sys.platform)
-    with _CACHE_LOCK:
-        if cache_key in _READY_CACHE:
+def ensure_browser(messages: Messages | None = None, *, window: bool = True) -> None:
+    """Make sure a browser can start; the first call may set one up, later ones cost nothing.
+
+    Without ``window`` a hidden browser is enough, so a server needs no Xvfb.
+    """
+    key = (stealthplex_home(), window)
+    if _is_checked(key):
+        return
+    while not _SETUP_LOCK.acquire(timeout=0.1):
+        _stop_if_cancelled()
+    try:
+        if _is_checked(key):
             return
+        msg = messages if messages is not None else Messages()
+        try:
+            _set_up(msg, window)
+        except _Cancelled:
+            raise
+        except (StealthPlexError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+            _CHECKED[key] = (time.monotonic() + _TRY_AGAIN_AFTER, str(exc))
+            msg.say(f"The browser is not ready: {exc}")
+            raise BrowserUnavailable(str(exc)) from exc
+        _CHECKED[key] = (time.monotonic() + _CHECK_AGAIN_AFTER, None)
+    finally:
+        _SETUP_LOCK.release()
 
-    msg = messages if messages is not None else Messages()
-    no_dl = _no_download()
 
-    if not sys.platform.startswith("linux"):
-        if has_chrome() or find_brave():
-            with _CACHE_LOCK:
-                _READY_CACHE.add(cache_key)
-            return
+def _is_checked(key: tuple[Path, bool]) -> bool:
+    """True if a browser is ready; raises again what went wrong a short time ago."""
+    until, problem = _CHECKED.get(key, (0.0, None))
+    if time.monotonic() >= until:
+        return False
+    if problem is not None:
+        raise BrowserUnavailable(problem)
+    return True
+
+
+def _set_up(msg: Messages, window: bool) -> None:
+    """Find a browser or download one; on Linux also what it needs to open a window."""
+    linux = sys.platform.startswith("linux")
+    program = installed_brave()
+    # On Linux servers Cloudflare lets Brave pass, but not Chrome.
+    if program is None and has_chrome() and not (linux and window):
+        return
+    if program is None:
         copies = _list_managed_copies()
         if copies:
-            _maybe_renew_brave(copies[0], msg)
-            with _CACHE_LOCK:
-                _READY_CACHE.add(cache_key)
-            return
-        if no_dl:
-            raise EngineUnavailable(
-                "seleniumbase",
-                "no Chrome or Brave browser found and STEALTHPLEX_NO_DOWNLOAD=1; "
-                "install Chrome or Brave manually",
-            )
-        install_brave(msg)
-        with _CACHE_LOCK:
-            _READY_CACHE.add(cache_key)
-        return
-
-    # Linux: prefer Brave (system or managed) plus a display/libraries.
-    system_brave = find_brave()
-    copies = _list_managed_copies()
-    chrome = has_chrome()
-    program: str | None = system_brave
-
-    if program is None and copies:
-        program = _maybe_renew_brave(copies[0], msg)
-
+            program = _maybe_renew_brave(copies[0], msg)
     if program is None:
-        if no_dl:
-            if chrome:
-                msg.say("STEALTHPLEX_NO_DOWNLOAD is set; continuing with Chrome")
-                with _CACHE_LOCK:
-                    _READY_CACHE.add(cache_key)
-                return
-            raise EngineUnavailable(
-                "seleniumbase",
-                "no Brave or Chrome browser found and STEALTHPLEX_NO_DOWNLOAD=1; "
-                "install Brave or Chrome manually",
-            )
-        # Validate Alpine/musl and CPU architecture before attempting any download.
-        _platform_spec()
         try:
+            if _no_download():
+                raise BrowserUnavailable(
+                    "there is no Brave or Chrome and STEALTHPLEX_NO_DOWNLOAD is set; "
+                    "install one of them"
+                )
             program = install_brave(msg)
-        except Exception as exc:
-            if chrome:
-                msg.say(f"Could not set up Brave ({exc}); continuing with Chrome")
-                with _CACHE_LOCK:
-                    _READY_CACHE.add(cache_key)
-                return
-            if isinstance(exc, StealthPlexError):
+        except _Cancelled:
+            raise
+        except (StealthPlexError, OSError, zipfile.BadZipFile) as exc:
+            if not has_chrome():
                 raise
-            raise EngineUnavailable("seleniumbase", str(exc)) from exc
-
-    parts = missing_linux_parts(program)
-    if parts and not no_dl:
-        install_linux_parts(parts, msg)
-
-    with _CACHE_LOCK:
-        _READY_CACHE.add(cache_key)
+            msg.say(f"Brave could not be set up, going on with Chrome: {exc}")
+            return
+    if linux:
+        install_linux_parts(missing_linux_parts(program, window=window), msg)

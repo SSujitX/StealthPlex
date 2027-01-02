@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import socket
@@ -18,13 +19,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from StealthPlex import AsyncFetch, Fetch, fallback, router
+from StealthPlex import AsyncFetch, Fetch, fallback, provision, router
 from StealthPlex.browsers import BROWSER_SLOTS
 from StealthPlex.cookies import cookie_matches, parse_set_cookie
 from StealthPlex.engines import registry
 from StealthPlex.engines.base import CONNECT_TIMEOUT, HTTP_TIMEOUT, is_importable
 from StealthPlex.engines.registry import create_engine
-from StealthPlex.exceptions import EscalationExhausted, FetchError
+from StealthPlex.exceptions import BrowserUnavailable, EscalationExhausted, FetchError
 from StealthPlex.fallback_client import FallbackClient
 from StealthPlex.headers import natural_headers
 from StealthPlex.identity import Cookie, Identity
@@ -1026,6 +1027,83 @@ def test_inside_asyncio() -> None:
     assert asyncio.run(main()).text == "real GET"
 
 
+def test_browser_is_set_up_only_when_needed() -> None:
+    """A page that comes over fast HTTP never looks for a browser or downloads one."""
+    fast, browser = FakeHttp("curl_cffi", needs_pass), FakeBrowser("seleniumbase", passes)
+    plain = FakeHttp("curl_cffi", lambda method, url, _: make_response("curl_cffi", 200, "x", url))
+    with Engines(curl_cffi=plain, seleniumbase=browser):
+        Fetch().get(SITE)
+    assert not provision.ensure_browser.called
+    with Engines(curl_cffi=fast, seleniumbase=browser):
+        fetch = Fetch(headless=True)
+        provision.ensure_browser.side_effect = lambda *_, **__: browser.calls.append("setup")
+        fetch.get(SITE)
+        fetch.get(SITE)
+    assert browser.calls[0] == "setup" and len(browser.calls) == 2, browser.calls
+    assert provision.ensure_browser.call_args.kwargs == {"window": False}
+
+
+def test_failed_setup_still_tries_what_is_there() -> None:
+    """Without a new browser the old ones are tried, and the error says what helps."""
+    def broken(method: str, url: str, options: dict[str, Any]) -> Response:
+        raise FetchError("no window")
+
+    help_text = "run: sudo apt-get install xvfb"
+    for fast in ({}, {"curl_cffi": FakeHttp("curl_cffi", needs_pass)}):
+        provision.ensure_browser.side_effect = BrowserUnavailable(help_text)
+        with Engines(**fast, seleniumbase=FakeBrowser("seleniumbase", passes)):
+            assert not Fetch(remember=False).get(SITE).blocked
+    with Engines(seleniumbase=FakeBrowser("seleniumbase", broken)):
+        try:
+            Fetch().get(SITE)
+        except EscalationExhausted as exc:
+            assert help_text in str(exc) and "no window" in str(exc)
+        else:
+            raise AssertionError("no engine could load the page")
+
+
+def test_new_browser_changes_the_order() -> None:
+    """Brave, set up during the request, leads the browsers of a server at once."""
+    names = ("camoucat", "seleniumbase")
+    engines = {name: FakeBrowser(name, passes) for name in names}
+    there: list[str] = []
+    provision.ensure_browser.side_effect = lambda *_, **__: there.append("/brave")
+    with (
+        mock.patch.object(fallback, "without_display", return_value=True),
+        mock.patch.object(fallback, "can_open_window", return_value=True),
+        mock.patch.object(fallback, "find_brave", side_effect=lambda: there and there[0]),
+        Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), **engines),
+    ):
+        response = Fetch().get(SITE)
+    assert response.attempts == ("curl_cffi", "seleniumbase", "curl_cffi"), response.attempts
+
+
+def test_messages_tell_what_happens() -> None:
+    """Messages name the site and the check, and stay silent in a log unless asked for."""
+    def refused(method: str, url: str, options: dict[str, Any]) -> Response:
+        return needs_pass(method, url, {"cookie_list": ()})
+
+    secret = "http://ann:pa55@proxy.test:80"
+    for progress, answer, expected in (
+        (None, passes, None),
+        (False, passes, None),
+        (True, passes, "shop.example.com: check passed"),
+        (True, refused, "shop.example.com: the browser did not get the page"),
+    ):
+        fast, browser = FakeHttp("curl_cffi", needs_pass), FakeBrowser("seleniumbase", answer)
+        with (
+            Engines(curl_cffi=fast, seleniumbase=browser),
+            mock.patch.object(sys, "stderr", io.StringIO()) as shown,
+        ):
+            Fetch(progress=progress, proxy=secret, remember=False).get(f"{SITE}?key=123")
+        text = shown.getvalue()
+        if expected is None:
+            assert text == "", text
+            continue
+        assert "shop.example.com: Cloudflare check, opening a browser" in text, text
+        assert expected in text and "pa55" not in text and "123" not in text, text
+
+
 def main() -> None:
     """Run every check with Fetch and AsyncFetch, or with one of them: sync or async."""
     checks = [(name, check) for name, check in globals().items() if name.startswith("test_")]
@@ -1036,6 +1114,7 @@ def main() -> None:
             with (
                 tempfile.TemporaryDirectory() as home,
                 mock.patch.dict(os.environ, {"STEALTHPLEX_HOME": home}),
+                mock.patch.object(provision, "ensure_browser"),
             ):
                 check()
             print(f"ok {kind.__name__} {name}")
