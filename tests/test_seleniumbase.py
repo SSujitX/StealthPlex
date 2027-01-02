@@ -1,4 +1,4 @@
-"""Run: uv sync --extra seleniumbase && uv run tests/test_seleniumbase.py"""
+"""Run: uv run tests/test_seleniumbase.py"""
 
 import asyncio
 from StealthPlex import Fetch

@@ -13,7 +13,7 @@ The **cloudscraper** engine is a Python module designed to bypass Cloudflare's a
 Install the optional engine dependency:
 
 ```bash
-uv sync --extra cloudscraper
+pip install "StealthPlex[cloudscraper]"
 ```
 
 ---

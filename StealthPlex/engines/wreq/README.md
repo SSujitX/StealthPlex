@@ -4,17 +4,12 @@ The **wreq** engine is a high-performance, Rust-backed HTTP client optimized for
 
 - **Upstream Project**: [0x676e67/wreq-python](https://github.com/0x676e67/wreq-python)
 - **StealthPlex Layer**: Layer 1 (Fast HTTP/2 Impersonation Client)
-- **Extra Dependency**: `wreq`
 
 ---
 
 ## 1. Setup
 
-Install the optional engine dependency:
-
-```bash
-uv sync --extra wreq
-```
+It comes with every install of StealthPlex.
 
 ---
 

@@ -4,17 +4,12 @@ The **curl_cffi** engine is a Python wrapper for `curl-impersonate` via CFFI, al
 
 - **Upstream Project**: [lexiforest/curl_cffi](https://github.com/lexiforest/curl_cffi)
 - **StealthPlex Layer**: Layer 1 (Fast TLS Impersonation Client)
-- **Extra Dependency**: `curl_cffi`
 
 ---
 
 ## 1. Setup
 
-Install the optional engine dependency:
-
-```bash
-uv sync --extra curl_cffi
-```
+It comes with every install of StealthPlex.
 
 ---
 

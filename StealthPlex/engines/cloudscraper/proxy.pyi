@@ -267,7 +267,7 @@ class CloudscraperProxy:
     Session: type[Session]
 
     def __init__(self) -> None:
-        """Create proxy; requires ``uv sync --extra cloudscraper`` and that venv in the IDE."""
+        """Create proxy; needs the extra ``cloudscraper`` in the environment of the IDE."""
         ...
 
     def __getattr__(self, name: str) -> Any: ...

@@ -143,7 +143,7 @@ class ScraplingEngine:
                 f"scrapling is browser-based; {method.upper()} not supported"
             )
         if not self._custom_worker and not self.installed():
-            raise EngineUnavailable(self.id, "run: uv sync --extra scrapling")
+            raise EngineUnavailable(self.id, "run: pip install --upgrade StealthPlex")
         target = with_params(url, params)
         seconds = timeout or 60.0
         solve = solve_captcha and solve_cloudflare

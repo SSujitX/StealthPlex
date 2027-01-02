@@ -4,17 +4,12 @@ The **scrapling** engine is an adaptive web scraping and stealth crawling framew
 
 - **Upstream Project**: [D4Vinci/Scrapling](https://github.com/D4Vinci/Scrapling)
 - **StealthPlex Layer**: Layer 3 (Stealth / Crawl Browser Tier)
-- **Extra Dependency**: `scrapling`
 
 ---
 
 ## 1. Setup
 
-Install the optional engine dependency:
-
-```bash
-uv sync --extra scrapling
-```
+It comes with every install of StealthPlex.
 
 > [!NOTE]
 > Scrapling uses Google Chrome when it is installed. Without Chrome, install its own browser once:

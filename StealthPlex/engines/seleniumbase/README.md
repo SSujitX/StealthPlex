@@ -4,17 +4,12 @@ The **seleniumbase** engine is the ultimate, hard-target browser automation laye
 
 - **Upstream Project**: [seleniumbase/SeleniumBase](https://github.com/seleniumbase/SeleniumBase)
 - **StealthPlex Layer**: Layer 4 (Hard Target / Full Browser Automation)
-- **Extra Dependency**: `seleniumbase`
 
 ---
 
 ## 1. Setup
 
-Install the optional engine dependency:
-
-```bash
-uv sync --extra seleniumbase
-```
+It comes with every install of StealthPlex.
 
 It uses the Google Chrome on your machine. `Fetch()` starts [Brave](https://brave.com/linux/) instead when Chrome is missing, and on Linux whenever Brave is installed and can open a window, because Cloudflare refuses Chrome on Linux servers. With the handle below you choose the browser yourself, for example `sb_cdp.Chrome(url, browser_executable_path="/opt/brave.com/brave/brave")`.
 
