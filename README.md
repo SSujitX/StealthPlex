@@ -41,6 +41,17 @@ That is all. There is nothing to choose and nothing else to install:
 ✓ protected-site.com: check passed  7.2 s
 ```
 
+## What it gets through
+
+| Protection | How |
+|------------|-----|
+| Cloudflare, also Turnstile | Waits like a visitor and clicks the box |
+| DataDome | Passes the check of the browser and moves the slider |
+| PerimeterX (HUMAN) | Presses and holds the button |
+| Kasada, Akamai, Imperva, AWS, F5, Fastly, Vercel, Anubis, Qrator, DDoS-Guard, Sucuri | Lets the check run in a real browser |
+
+All of it happens by itself. Which protection a site has does not matter to your code.
+
 ## Get, send, read
 
 ```python
@@ -102,6 +113,9 @@ All of them are optional, for `Fetch()` and `AsyncFetch()`:
 | `rate_limit` | Too many requests. Wait `page.block.retry_after` seconds |
 | `challenge`, `captcha`, `denied` | Not even the browser got through. Another IP address often helps |
 
+Strict sites also judge your IP address. If many robots used it before, as with some cheap
+servers, they refuse every browser from there, and only `proxy=` with a better address helps.
+
 If no page came back at all, for example without internet, you get a `StealthPlexError`.
 
 ## Servers and Docker
@@ -128,8 +142,10 @@ Alpine Linux cannot run the browser. Use a Debian or Ubuntu image.
 
 ## Good to know
 
-- No tool gets through everywhere. Puzzle captchas of DataDome, AWS or Imperva need a paid solving
-  service, which is not built in.
+- No tool gets through everywhere. Captchas where you choose pictures or solve a puzzle, such as
+  those of Google or AWS, need a paid solving service, which is not built in.
+- A browser on a server, or behind a proxy, shows the time zone of its address. To learn it,
+  StealthPlex asks Cloudflare once in ten minutes, and only before it opens a browser.
 - The browser and the saved passes are in the folder `.stealthplex` in your home folder. Delete it
   and everything is gone. `STEALTHPLEX_HOME` changes the place, `STEALTHPLEX_NO_DOWNLOAD=1` forbids
   downloads.
