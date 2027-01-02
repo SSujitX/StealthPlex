@@ -260,6 +260,39 @@ def test_datadome() -> None:
     ) is None
 
 
+def test_checks_that_solve_themselves() -> None:
+    """Checks of smaller companies are no content, also when they come with status 200."""
+    html = {"content-type": "text/html"}
+    title = "<title>Making sure you&#39;re not a bot!</title>"
+    pages = {
+        "anubis": f'{title}<script id="anubis_challenge" type="application/json">{{}}</script>',
+        "fastly": (
+            '<link href="/_fs-ch-1T1w/assets/styles.css" rel="stylesheet" />'
+            "<title>Client Challenge</title><p>Please enable JavaScript to proceed.</p>"
+        ),
+        "vercel": "<title>Vercel Security Checkpoint</title><p>We're verifying your browser</p>",
+        "ddos_guard": "<script src='/.well-known/ddos-guard/js-challenge/index.js'></script>",
+        "ozon": "<title>Antibot Challenge Page</title><h2>Please, enable JavaScript</h2>",
+        "qrator": '<script src="/__qrator/qauth_utm_v2d_v9118.js" charset="utf-8"></script>',
+        "wildberries": '<script src="/__wbaas/challenges/antibot/__static/v2/a.js"></script>',
+        "sucuri": "<title>You are being redirected...</title><script>sucuri_cloudproxy_js='';",
+        "f5": (
+            '<script src="/TSPD/08a?type=9"></script><noscript>Please enable JavaScript to view '
+            "the page content.<br/>Your support ID is: 1.</noscript>"
+        ),
+    }
+    for vendor, body in pages.items():
+        for status in (200, 403, 429):
+            _expect(_response(status=status, headers=html, body=body), vendor, "challenge")
+        article = f"<h1>About {vendor}</h1><pre>{body.replace('<', '&lt;')}</pre>"
+        assert detect_block(_response(headers=html, body=article)) is None, vendor
+        # A normal page may load a part of the protection, but it is long.
+        shop = f"{body}<p>{'Shoes. ' * 3000}</p>"
+        assert detect_block(_response(headers=html, body=shop)) is None, vendor
+    old = f'{title}<script src="/.within.website/x/cmd/anubis/static/js/main.mjs?a=1"></script>'
+    _expect(_response(headers=html, body=old), "anubis", "challenge")
+
+
 def test_checks_sent_to_scripts() -> None:
     """A call to an API gets the check as a small JSON; an error of the API itself is no check."""
     kind = "application/json"
@@ -384,6 +417,8 @@ def test_checks_known_only_by_their_page() -> None:
     _expect(_response(status=202, headers=html, body=aws), "aws_waf", "challenge")
     _expect(_response(status=202, headers={}, body=aws), "aws_waf", "challenge")
     _expect(_response(status=429, headers={}, body=kasada), "kasada", "challenge")
+    logo = f"<title>realtor.com</title><p>Your request could not be processed.</p>{kasada}"
+    _expect(_response(status=429, headers={}, body=logo), "kasada", "challenge")
     hint = f"{kasada}<noscript>Please enable JavaScript</noscript>"
     _expect(_response(status=200, headers=html, body=hint), "kasada", "challenge")
     shop = f"<h1>Shoes</h1><p>{'text ' * 20}</p>{kasada}"

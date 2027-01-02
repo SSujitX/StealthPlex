@@ -21,6 +21,8 @@ _STARTED = time.monotonic()
 _CHALLENGE = ("_cf_chl_opt", "/cdn-cgi/challenge-platform/")
 # Checks of other companies load the real page by themselves once they are satisfied.
 _OTHER_CHECKS_TIME = 12.0
+# A refusal nobody knows may be a check too: most of those open the page within two seconds.
+_UNKNOWN_TIME = 3.0
 # DataDome says with it that the address is banned: no browser has ever passed then.
 _BANNED_RE = re.compile(r"""['"]t['"]\s*:\s*['"]bv['"]""", re.IGNORECASE)
 # A site may have checks of two companies, one after the other.
@@ -119,6 +121,8 @@ def _other_check(sb: Any, source: str) -> str | None:
         text=source, content=b"", url=str(sb.evaluate("document.URL")),
     )
     block = _load_detection()(page)
+    if block is not None and block.vendor == "unknown" and "<script" in source:
+        return block.vendor
     if block is None or block.next_step != "browser":
         return None
     if block.vendor == "datadome" and _BANNED_RE.search(source):
@@ -236,7 +240,8 @@ def _wait_for_page(sb: Any, deadline: float, solve: bool) -> str:
                     return source
                 if opened not in checks and len(checks) < _MOST_CHECKS:
                     checks.add(opened)
-                    others_end = time.monotonic() + _OTHER_CHECKS_TIME
+                    known = vendor != "unknown"
+                    others_end = time.monotonic() + (_OTHER_CHECKS_TIME if known else _UNKNOWN_TIME)
                 if time.monotonic() >= others_end:
                     return source
                 tries = by_hand.get(vendor) if solve else None
