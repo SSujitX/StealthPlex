@@ -26,6 +26,7 @@ _CHROME_PATHS = (
 _CHROME_COMMANDS = ("google-chrome", "google-chrome-stable")
 _BRAVE_PATHS = (
     "/opt/brave.com/brave/brave",
+    "/opt/brave-bin/brave",
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 )
 _BRAVE_ON_WINDOWS = "BraveSoftware/Brave-Browser/Application/brave.exe"
@@ -38,6 +39,11 @@ def without_display() -> bool:
         return False
     display = os.environ.get("DISPLAY")
     return not display or display == _OWN_DISPLAY
+
+
+def can_open_window() -> bool:
+    """True if a browser window is possible, on a real screen or on one from Xvfb."""
+    return not without_display() or shutil.which("Xvfb") is not None
 
 
 def has_chrome() -> bool:
@@ -62,11 +68,11 @@ def find_brave() -> str | None:
     return next((path for path in paths if Path(path).exists()), None)
 
 
-def preferred_browser() -> str | None:
-    """Brave on Linux, where Cloudflare refuses Chrome; None means the installed Chrome."""
-    if sys.platform.startswith("linux") or not has_chrome():
-        return find_brave()
-    return None
+def preferred_browser(*, headless: bool) -> str | None:
+    """Path of Brave if it beats Chrome: in a window on Linux, or when Chrome is missing."""
+    if has_chrome() and (headless or not sys.platform.startswith("linux")):
+        return None
+    return find_brave()
 
 
 def _read_display_number(fd: int, timeout: float = _DISPLAY_TIMEOUT) -> str:

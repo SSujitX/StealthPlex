@@ -16,6 +16,8 @@ from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
 
 _WORKER_SCRIPT = Path(__file__).with_name("worker.py")
+# Without this, each start of Brave downloads 30 to 90 MB for itself, also through a proxy.
+_BRAVE_ARGS = ["--disable-component-update"]
 _BAD_CRED_CHARS = frozenset(':@\"\\\r\n')
 
 
@@ -114,16 +116,21 @@ class SeleniumBaseEngine:
         target = with_params(url, params)
         seconds = timeout or 60.0
         options = _proxy_options(proxy) if proxy is not None else {}
-        browser = preferred_browser()
-        if browser:
-            options["browser_executable_path"] = browser
         with virtual_display() as visible:
+            hidden = headless if headless is not None else not visible
+            brave = preferred_browser(headless=hidden)
+            if brave:
+                options |= {
+                    "browser_executable_path": brave,
+                    "browser_args": [*options.get("browser_args", ()), *_BRAVE_ARGS],
+                    "no_tt": True,
+                }
             job = {
                 "url": target,
                 "options": options,
                 "cookies": browser_cookies(url, cookies, cookie_list),
                 "timeout": seconds,
-                "headless": headless if headless is not None else not visible,
+                "headless": hidden,
                 "solve": solve_captcha and solve_cloudflare,
             }
             result = run_worker(

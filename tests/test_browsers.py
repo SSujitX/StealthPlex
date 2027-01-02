@@ -411,20 +411,22 @@ def test_cookie_filtering_all_three_engines() -> None:
 
 
 def test_brave_is_found_and_preferred_on_linux() -> None:
-    """Linux prefers Brave; elsewhere it only replaces a missing Chrome."""
+    """Linux prefers Brave in a window; else it only replaces a missing Chrome."""
     with tempfile.TemporaryDirectory() as tmp:
         unix, windows = Path(tmp) / "brave", Path(tmp) / browsers._BRAVE_ON_WINDOWS
         windows.parent.mkdir(parents=True)
         for file in (unix, windows):
             file.touch()
         places = {name: tmp for name in browsers._WINDOWS_ROOTS}
-        for platform, chrome, expected in (
-            ("linux", True, str(unix)),
-            ("linux", False, str(unix)),
-            ("win32", True, None),
-            ("win32", False, str(windows)),
-            ("darwin", True, None),
-            ("darwin", False, str(unix)),
+        for platform, chrome, headless, expected in (
+            ("linux", True, False, str(unix)),
+            ("linux", False, False, str(unix)),
+            ("linux", True, True, None),
+            ("linux", False, True, str(unix)),
+            ("win32", True, False, None),
+            ("win32", False, False, str(windows)),
+            ("darwin", True, False, None),
+            ("darwin", False, True, str(unix)),
         ):
             with (
                 mock.patch.object(browsers.sys, "platform", platform),
@@ -432,28 +434,54 @@ def test_brave_is_found_and_preferred_on_linux() -> None:
                 mock.patch.object(browsers, "_BRAVE_PATHS", (str(unix),)),
                 mock.patch.dict(os.environ, places),
             ):
-                found = browsers.preferred_browser()
-            assert found == expected, (platform, chrome, found)
+                found = browsers.preferred_browser(headless=headless)
+            assert found == expected, (platform, chrome, headless, found)
         with (
             mock.patch.object(browsers.sys, "platform", "linux"),
             mock.patch.object(browsers, "_BRAVE_PATHS", (str(Path(tmp) / "missing"),)),
         ):
-            assert browsers.preferred_browser() is None
+            assert browsers.preferred_browser(headless=False) is None
 
 
 def test_seleniumbase_starts_the_preferred_browser() -> None:
-    """The worker gets the path of Brave next to the proxy, and no path for Chrome."""
+    """The worker gets Brave and its switches next to the proxy, and nothing for Chrome."""
     with tempfile.TemporaryDirectory() as tmp:
         worker = _write_script(Path(tmp), "fake_seleniumbase.py", _FAKE_PAGE_WORKER)
         engine = SeleniumBaseEngine(worker_script=worker)
-        for path in ("/opt/brave.com/brave/brave", None):
-            with mock.patch.object(seleniumbase_engine, "preferred_browser", return_value=path):
-                answer = engine.request(
-                    "GET", "https://www.shop.com/", timeout=5.0, proxy="http://proxy.test:8080"
-                )
+        path, switch = "/opt/brave.com/brave/brave", "--proxy-server=https://proxy.test:8443"
+        brave = {"browser_executable_path": path, "no_tt": True}
+        quiet = "--disable-component-update"
+        for found, proxy, expected in (
+            (path, "http://proxy.test:80", {"proxy": "proxy.test:80", "browser_args": [quiet]}),
+            (path, "https://proxy.test:8443", {"browser_args": [switch, quiet]}),
+            (None, "http://proxy.test:80", {"proxy": "proxy.test:80"}),
+            (None, "https://proxy.test:8443", {"browser_args": [switch]}),
+        ):
+            with mock.patch.object(seleniumbase_engine, "preferred_browser", return_value=found):
+                answer = engine.request("GET", "https://www.shop.com/", timeout=5.0, proxy=proxy)
             options = json.loads(answer.text)["options"]
-            assert options.pop("browser_executable_path", None) == path
-            assert options == {"proxy": "proxy.test:8080"}
+            assert options == expected | (brave if found else {}), (found, proxy, options)
+
+
+def test_status_names_the_browsers() -> None:
+    """The status command lists the browsers and advises Brave only on Linux."""
+    for platform, chrome, brave, expected in (
+        ("win32", True, None, "browsers       Chrome"),
+        ("win32", False, None, "browsers       none"),
+        ("linux", True, "/opt/brave.com/brave/brave", "browsers       Chrome, Brave"),
+    ):
+        with (
+            mock.patch.object(install_mod.sys, "platform", platform),
+            mock.patch.object(install_mod, "has_chrome", return_value=chrome),
+            mock.patch.object(install_mod, "find_brave", return_value=brave),
+        ):
+            assert install_mod.browser_line() == expected
+    with (
+        mock.patch.object(install_mod.sys, "platform", "linux"),
+        mock.patch.object(install_mod, "has_chrome", return_value=True),
+        mock.patch.object(install_mod, "find_brave", return_value=None),
+    ):
+        assert "install Brave" in install_mod.browser_line()
 
 
 def test_seleniumbase_proxy_formats_and_errors() -> None:

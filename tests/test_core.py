@@ -94,19 +94,26 @@ def test_no_engine_can_lift_an_ip_ban() -> None:
 
 
 def test_browser_order_on_a_server() -> None:
-    """Without a screen Brave comes first, then Camoucat; fast HTTP always leads."""
+    """Without a screen Brave leads the browsers only if it can open a window."""
     fast, brave = ("curl_cffi", "wreq"), "/opt/brave.com/brave/brave"
-    for no_screen, path, expected in (
-        (True, brave, (*fast, "seleniumbase", "camoucat", "scrapling")),
-        (True, None, (*fast, "camoucat", "seleniumbase", "scrapling")),
-        (False, brave, DEFAULT_FALLBACK),
-        (False, None, DEFAULT_FALLBACK),
+    brave_first = (*fast, "seleniumbase", "camoucat", "scrapling")
+    brave_later = (*fast, "camoucat", "seleniumbase", "scrapling")
+    for no_screen, path, xvfb, headless, expected in (
+        (True, brave, True, None, brave_first),
+        (True, brave, True, False, brave_first),
+        (True, brave, True, True, brave_later),
+        (True, brave, False, None, brave_later),
+        (True, None, True, None, brave_later),
+        (False, brave, False, None, DEFAULT_FALLBACK),
+        (False, None, True, True, DEFAULT_FALLBACK),
     ):
         with (
             mock.patch.object(fallback, "without_display", return_value=no_screen),
             mock.patch.object(fallback, "find_brave", return_value=path),
+            mock.patch.object(fallback, "can_open_window", return_value=xvfb),
         ):
-            assert fallback.default_order() == expected, (no_screen, path)
+            order = fallback.default_order(headless)
+        assert order == expected, (no_screen, path, xvfb, headless)
 
 
 def main() -> None:

@@ -250,7 +250,7 @@ class FallbackClient:
     def request(self, method: str, url: str, **kwargs: Any) -> Response:
         """Send one request; see the class docs for how engines are picked."""
         job = self._job(method, url, kwargs)
-        chain = self._chain()
+        chain = self._chain(job.browser_options["headless"])
         if not chain:
             raise EngineUnavailable("any", "no engines installed; run: uv sync --extra all")
         fast = [e for e in chain if not self._is_browser(e)]
@@ -324,12 +324,13 @@ class FallbackClient:
         options = {key: value for key, value in kwargs.items() if value is not None}
         return _Job(method.upper(), url, proxy, cookies, options, browser_options)
 
-    def _chain(self) -> tuple[EngineId, ...]:
+    def _chain(self, headless: bool | None) -> tuple[EngineId, ...]:
         """Return the installed engines in the order to try them."""
         return resolve_fallback_chain(
             use_default=self._fallback_explicit is None,
             explicit=self._fallback_explicit,
             installed=installed_engine_ids(),
+            headless=headless,
         )
 
     def _engine(self, engine_id: EngineId) -> Engine:
