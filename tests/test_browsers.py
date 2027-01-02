@@ -17,6 +17,7 @@ from typing import Any
 from unittest import mock
 
 import StealthPlex.browsers as browsers
+import StealthPlex.clock as clock
 import StealthPlex.install as install_mod
 import StealthPlex.processes as processes
 from StealthPlex.engines.camoucat import CamoucatEngine
@@ -488,10 +489,42 @@ def test_window_on_every_kind_of_machine() -> None:
             mock.patch.object(browsers, "without_display", return_value=no_screen),
             mock.patch.object(browsers, "preferred_browser", return_value=brave),
             mock.patch.object(browsers, "virtual_display", lambda s=screen: nullcontext(s)),
-            browsers.open_window(headless) as window,
+            mock.patch.object(browsers, "browser_zone", return_value="Asia/Tokyo") as zone,
+            browsers.open_window(headless, "http://h:1") as window,
         ):
+            zone.assert_called_once_with("http://h:1")
+            assert window.env.pop("TZ") == "Asia/Tokyo", "every browser shows the same clock"
             found = (window.hidden, window.brave, memory in window.args, window.env)
         assert found == expected, (no_screen, brave, xvfb, headless, found)
+
+
+def test_time_zone_fits_the_address() -> None:
+    """A server set to UTC, and a browser behind a proxy, show the zone of their address."""
+    utc, home, proxy = ("UTC", "UTC"), ("CET", "CEST"), "http://user:secret@proxy.test:1"
+    for system, names, way, country, same, expected, asked in (
+        ("linux", utc, None, "DE", False, "Europe/Berlin", 1),
+        ("linux", utc, None, None, False, "America/New_York", 1),
+        ("linux", utc, None, "XX", False, "America/New_York", 1),
+        ("linux", utc, proxy, "JP", False, "Asia/Tokyo", 1),
+        ("linux", home, None, "US", False, None, 0),
+        ("linux", home, proxy, "US", False, "America/New_York", 1),
+        ("linux", home, proxy, "DE", True, None, 1),
+        ("linux", home, proxy, None, False, None, 1),
+        ("darwin", home, proxy, "JP", False, "Asia/Tokyo", 1),
+        ("win32", utc, proxy, "JP", False, None, 0),
+    ):
+        answer = f"fl=1\nip=::1\nloc={country}\ntls=1\n" if country else OSError("offline")
+        with (
+            mock.patch.object(clock.sys, "platform", system),
+            mock.patch.object(clock.time, "tzname", names),
+            mock.patch.object(clock, "_is_same_time", return_value=same),
+            mock.patch.object(clock, "_ask", side_effect=[answer]) as ask,
+            mock.patch.dict(clock._countries, clear=True),
+        ):
+            # The second question is answered from memory.
+            found = (clock.browser_zone(way), clock.browser_zone(way))
+        assert found == (expected, expected), (system, names, way, country, found)
+        assert ask.call_count == asked and all(c.args == (way,) for c in ask.call_args_list)
 
 
 def test_browser_that_starts_late_gets_another_try() -> None:
@@ -1285,11 +1318,12 @@ def _is_zombie(pid: int) -> bool:
 
 
 def main() -> None:
-    """Run every check in this file."""
-    for name, check in list(globals().items()):
-        if name.startswith("test_") and callable(check):
-            check()
-            print(f"ok {name}")
+    """Run every check in this file, without asking where this computer is."""
+    with mock.patch.object(clock, "_ask", side_effect=OSError("offline")):
+        for name, check in list(globals().items()):
+            if name.startswith("test_") and callable(check):
+                check()
+                print(f"ok {name}")
     print("Browser checks passed.")
 
 
