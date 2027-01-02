@@ -30,5 +30,5 @@ with open_window(False) as w:
     worker._STARTED = time.monotonic()
     sb = worker._start_browser(headless=False, headed=True, browser_args=["--disable-component-update", *w.args], no_tt=True, browser_executable_path=browsers.find_brave())
     try:
-        sb.get(url); html = worker._wait_for_page(sb, time.monotonic() + 30, True); say("end", sb.evaluate(worker._STATUS_JS), len(html), sb.get_title()[:40]); shot(sb, "end")
+        getattr(worker, '_prepare', lambda _: None)(sb); sb.get(url); html = worker._wait_for_page(sb, time.monotonic() + 30, True); say("end", sb.evaluate(worker._STATUS_JS), len(html), sb.get_title()[:40]); shot(sb, "end")
     finally: sb.driver.stop()

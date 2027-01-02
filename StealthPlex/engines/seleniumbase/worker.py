@@ -76,12 +76,14 @@ def _start_browser(**options: Any) -> Any:
     return None
 
 
-def _refuse_downloads(sb: Any) -> None:
-    """Stop the browser from saving files."""
-    from mycdp import browser
+def _prepare(sb: Any) -> None:
+    """Stop the browser from saving files, and let pages see the window in front."""
+    from mycdp import browser, emulation
 
-    with suppress(Exception):
-        sb.loop.run_until_complete(sb.page.send(browser.set_download_behavior("deny")))
+    wishes = browser.set_download_behavior("deny"), emulation.set_focus_emulation_enabled(True)
+    for wish in wishes:
+        with suppress(Exception):
+            sb.loop.run_until_complete(sb.page.send(wish))
 
 
 def _set_cookies(sb: Any, cookies: list[dict[str, Any]]) -> None:
@@ -129,9 +131,11 @@ def _mouse(sb: Any, kind: str, x: float, y: float, *, down: bool = False) -> Non
     from mycdp import input_
 
     moved = kind == "mouseMoved"
+    # A real mouse knows no half points, and reports this force while its button is down.
     event = input_.dispatch_mouse_event(
-        kind, x=x, y=y, buttons=int(down), click_count=int(not moved),
+        kind, x=round(x), y=round(y), buttons=int(down), click_count=int(not moved),
         button=None if moved and not down else input_.MouseButton.LEFT,
+        force=0.5 if down else None,
     )
     sb.loop.run_until_complete(sb.page.send(event))
 
@@ -291,7 +295,7 @@ def _run(job: dict[str, Any]) -> dict[str, Any]:
     headless = bool(job["headless"])
     sb = _start_browser(headless=headless, headed=not headless, **options)
     try:
-        _refuse_downloads(sb)
+        _prepare(sb)
         _set_cookies(sb, list(job.get("cookies") or ()))
         sb.get(job["url"])
         deadline = _STARTED + float(job["timeout"])

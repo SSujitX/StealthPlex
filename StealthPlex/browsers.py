@@ -29,6 +29,9 @@ _IN_MEMORY_ARGS = (
     "--ozone-override-screen-size=1920,1080",
     "--use-angle=swiftshader-webgl",
     "--enable-unsafe-swiftshader",
+    # Without these a page sees a computer that has no mouse.
+    "--blink-settings=primaryPointerType=4,availablePointerTypes=4,"
+    "primaryHoverType=2,availableHoverTypes=2",
 )
 
 _DISPLAY_TIMEOUT = 10.0
