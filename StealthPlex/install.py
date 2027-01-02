@@ -51,7 +51,8 @@ class EngineStatus:
         """Render one concise status line for CLI output."""
         state = "installed" if self.installed else "not installed"
         ver = self.version if self.installed and self.version else "-"
-        return f"{self.engine:<14} {state:<14} {ver:<12} install: {self.install_command}"
+        hint = "" if self.installed else f"install: {self.install_command}"
+        return f"{self.engine:<14} {state:<14} {ver:<12} {hint}".rstrip()
 
 
 def format_gb(num_bytes: int) -> str:
@@ -288,7 +289,12 @@ def collect_status() -> list[EngineStatus]:
     specs = (
         ("curl_cffi", "curl-cffi", ("curl_cffi",), _UPGRADE),
         ("wreq", "wreq", ("wreq",), _UPGRADE),
-        ("cloudscraper", "cloudscraper", ("cloudscraper",), "pip install StealthPlex[cloudscraper]"),
+        (
+            "cloudscraper",
+            "cloudscraper",
+            ("cloudscraper",),
+            "pip install StealthPlex[cloudscraper]",
+        ),
         (
             "scrapling",
             "scrapling",

@@ -394,12 +394,12 @@ def test_cli_status_and_invalid_target() -> None:
         code = cli_main.main(["status"])
     assert code == 0
     lines = [line for line in buf.getvalue().splitlines() if line.strip()]
-    assert len(lines) == 7 and lines[-1].startswith("browsers ")
+    assert len(lines) == 7 and lines[-1].startswith("Browsers: ")
     assert any(
         "camoucat" in line and "python -m StealthPlex install camoucat" in line
         for line in lines
     )
-    assert any("scrapling" in line and "install scrapling" in line for line in lines)
+    assert any(line.startswith("scrapling ") for line in lines)
 
     err_buf = io.StringIO()
     with contextlib.redirect_stdout(err_buf):

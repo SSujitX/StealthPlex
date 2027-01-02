@@ -120,7 +120,7 @@ def test_stealth_html_parse() -> None:
     print(f"\n[HTML PARSE] {resp}")
     assert resp.ok
     assert "<h1>" in resp.text
-    print(f"  HTML contains <h1> tag OK")
+    print("  HTML contains <h1> tag OK")
     print(f"  Content length: {len(resp.content)} bytes")
 
 
