@@ -872,6 +872,12 @@ def test_browser_waits_for_checks_of_other_companies() -> None:
         running, banned = script % ("i", "fe"), script % ("c", "bv")
         assert wait_for_page(_Page(403, [running, "real"]), end, True) == "real"
         assert wait_for_page(_Page(403, [banned, "real"]), end, True) == banned
+        strange = "<title>One moment</title><script>check()</script><p>We look at you.</p>"
+        assert wait_for_page(_Page(403, [strange, strange, "real"]), end, True) == "real"
+        plain = _Page(403, ["<h1>Forbidden</h1>", "real"])
+        assert wait_for_page(plain, end, True) == "<h1>Forbidden</h1>"
+        with mock.patch.object(seleniumbase_worker, "_UNKNOWN_TIME", 0.1):
+            assert wait_for_page(_Page(403, [strange]), time.monotonic() + 5, True) == strange
 
 
 def test_perimeterx_button_is_held() -> None:

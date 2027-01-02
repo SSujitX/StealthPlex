@@ -74,6 +74,22 @@ _JSON_CHECKS: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
     ("perimeterx", "captcha", ('"appid"', '"px', '"blockscript"')),
 )
 
+# Checks that a browser passes by itself: (vendor, pattern of a tag that only they have).
+_SELF_CHECKS = tuple(
+    (vendor, re.compile(pattern, re.DOTALL))
+    for vendor, pattern in (
+        ("anubis", r"<script[^>]*(?:[\"']anubis_challenge[\"']|/anubis/static/js/main\.)"),
+        ("ddos_guard", r"<script[^>]*[\"']/\.well-known/ddos-guard/"),
+        ("f5", r"<script[^>]*[\"']/tspd/.*please enable javascript to view the page"),
+        ("fastly", r"<link[^>]*[\"']/_fs-ch-.*<title>client challenge<"),
+        ("ozon", r"<title>antibot challenge page<"),
+        ("qrator", r"<script[^>]*[\"']/__qrator/qauth"),
+        ("sucuri", r"<script[^>]*>[^<]*sucuri_cloudproxy_js\s*="),
+        ("vercel", r"<title>vercel security checkpoint<"),
+        ("wildberries", r"<script[^>]*[\"']/__wbaas/challenges/"),
+    )
+)
+
 # (vendor, kind, texts of which one is enough)
 _SUBSTRING_RULES: tuple[tuple[str, BlockKind, tuple[str, ...]], ...] = (
     ("imperva", "denied", ("incapsula incident id",)),
@@ -341,8 +357,13 @@ def _script_check(low: str, status: int, retry_after: float | None) -> Block | N
         return Block("akamai", "challenge", retry_after=retry_after)
     if "pardon our interruption" in (_title_text(low) or ""):
         return Block("imperva", "challenge", retry_after=retry_after)
-    if "kpsdk" in low and _KASADA_SCRIPT_RE.search(low) and not _visible_text(low):
-        return Block("kasada", "challenge", retry_after=retry_after)
+    if "kpsdk" in low and _KASADA_SCRIPT_RE.search(low):
+        if status >= 400 or not _visible_text(low):
+            return Block("kasada", "challenge", retry_after=retry_after)
+    if alone:
+        for vendor, pattern in _SELF_CHECKS:
+            if pattern.search(low):
+                return Block(vendor, "challenge", retry_after=retry_after)
     return None
 
 

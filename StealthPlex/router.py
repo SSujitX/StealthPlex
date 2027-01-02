@@ -38,13 +38,22 @@ _RETRY_PAUSE = 0.3
 _LEAST_BROWSER_SECONDS = 10.0
 _VENDOR_NAMES = {
     "akamai": "Akamai",
+    "anubis": "Anubis",
     "aws_waf": "AWS",
     "cloudflare": "Cloudflare",
     "datadome": "DataDome",
+    "ddos_guard": "DDoS-Guard",
+    "f5": "F5",
+    "fastly": "Fastly",
     "google": "Google",
     "imperva": "Imperva",
     "kasada": "Kasada",
+    "ozon": "Ozon",
     "perimeterx": "PerimeterX",
+    "qrator": "Qrator",
+    "sucuri": "Sucuri",
+    "vercel": "Vercel",
+    "wildberries": "Wildberries",
 }
 
 
