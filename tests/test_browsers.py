@@ -812,6 +812,10 @@ def test_browser_waits_for_checks_of_other_companies() -> None:
             began = time.monotonic()
             assert wait_for_page(_Page(403, [check]), end, True) == check
             assert time.monotonic() - began < 5
+        script = "<script>var dd={'rt':'%s','t':'%s','host':'geo.captcha-delivery.com'}</script>"
+        running, banned = script % ("i", "fe"), script % ("c", "bv")
+        assert wait_for_page(_Page(403, [running, "real"]), end, True) == "real"
+        assert wait_for_page(_Page(403, [banned, "real"]), end, True) == banned
 
 
 def test_scrapling_starts_the_preferred_browser() -> None:

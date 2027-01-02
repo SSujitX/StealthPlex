@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from contextlib import suppress
@@ -25,6 +26,8 @@ _OTHER_CHECKS = (
     "px-captcha",
 )
 _OTHER_CHECKS_TIME = 12.0
+# DataDome says with it that the address is banned: no browser has ever passed then.
+_BANNED_RE = re.compile(r"""['"]t['"]\s*:\s*['"]bv['"]""")
 _SMALL_PAGE = 15_000
 _LOOK_AGAIN = 0.15
 _START_TRIES = 4
@@ -78,6 +81,8 @@ def _is_other_check(sb: Any, source: str) -> bool:
     """True while the page is a check of another company, not a page that names one."""
     low = source[:200_000].lower()
     if not any(part in low for part in _OTHER_CHECKS):
+        return False
+    if "captcha-delivery.com" in low and _BANNED_RE.search(low):
         return False
     status = int(sb.evaluate(_STATUS_JS) or 0)
     return status == 202 or status >= 400 or len(source) <= _SMALL_PAGE
