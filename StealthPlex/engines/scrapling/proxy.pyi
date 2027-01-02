@@ -6,11 +6,10 @@ import scrapling.fetchers
 import scrapling.parser
 import scrapling.spiders
 from scrapling.fetchers import (
-    AsyncDynamicSession,
+    AsyncRemoteSession,
     AsyncFetcher,
     AsyncStealthySession,
-    DynamicFetcher,
-    DynamicSession,
+    RemoteSession,
     Fetcher,
     FetcherSession,
     StealthyFetcher,
@@ -55,13 +54,12 @@ class FetchersModule:
 
     Fetcher: Type[Fetcher]
     StealthyFetcher: Type[StealthyFetcher]
-    DynamicFetcher: Type[DynamicFetcher]
     AsyncFetcher: Type[AsyncFetcher]
     FetcherSession: Type[FetcherSession]
     StealthySession: Type[StealthySession]
-    DynamicSession: Type[DynamicSession]
+    RemoteSession: Type[RemoteSession]
     AsyncStealthySession: Type[AsyncStealthySession]
-    AsyncDynamicSession: Type[AsyncDynamicSession]
+    AsyncRemoteSession: Type[AsyncRemoteSession]
 
 
 class ParserModule:
@@ -77,7 +75,6 @@ class ScraplingProxy:
     Fetcher: Type[Fetcher]
     StealthyFetcher: Type[StealthyFetcher]
     fetcher: Type[StealthyFetcher]
-    DynamicFetcher: Type[DynamicFetcher]
     AsyncFetcher: Type[AsyncFetcher]
     Selector: Type[Selector]
     spiders: SpidersModule
@@ -87,9 +84,9 @@ class ScraplingProxy:
     # Session Classes
     FetcherSession: Type[FetcherSession]
     StealthySession: Type[StealthySession]
-    DynamicSession: Type[DynamicSession]
+    RemoteSession: Type[RemoteSession]
     AsyncStealthySession: Type[AsyncStealthySession]
-    AsyncDynamicSession: Type[AsyncDynamicSession]
+    AsyncRemoteSession: Type[AsyncRemoteSession]
 
     @property
     def id(self) -> str:
