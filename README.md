@@ -119,7 +119,7 @@ pip install "StealthPlex[cloudscraper]"
 
 #### Browsers
 
-SeleniumBase and Scrapling use the Google Chrome on your machine. Without Chrome, Scrapling can use its own Chromium: `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request. `python -m StealthPlex status` shows what is installed.
+SeleniumBase and Scrapling use the Google Chrome on your machine. On Linux, SeleniumBase uses [Brave](https://brave.com/linux/) when it is installed, because Cloudflare refuses Chrome on Linux servers. Without Chrome, Scrapling can use its own Chromium: `python -m StealthPlex install scrapling`. StealthPlex never downloads a browser during a request. `python -m StealthPlex status` shows what is installed.
 
 #### Install multiple specific engines
 
@@ -268,14 +268,30 @@ if resp.block and resp.block.kind == "ip_ban":
 
 Measured in January 2027 on GitHub's servers, without a proxy, on three public Cloudflare test pages:
 
-| Server | Passed | First visit | Later requests |
-|--------|--------|-------------|----------------|
-| Windows | 6 of 6 | 12 to 21 s | 0.1 to 0.2 s |
-| Linux | none | - | - |
+| Server | Browser | Passed | First visit | Later requests |
+|--------|---------|--------|-------------|----------------|
+| Linux, also in Docker | Brave | 18 of 18 | 7 to 13 s | 0.1 to 0.2 s |
+| Windows | Chrome | 6 of 6 | 12 to 21 s | 0.1 to 0.2 s |
+| Linux | Chrome, Edge, Firefox or Camoucat | none | - | - |
 
-On those Linux machines Cloudflare refused every browser we tried, also an ordinary Chrome and Firefox without any automation and with one real mouse click. Windows passed on the same machine and IP address. Other providers may behave differently, so measure yours: `python tests/test_server.py smart` from this repository. When it fails on Linux, use a Windows server, or try a residential proxy (not measured yet).
+So on a Linux server install Brave and `Xvfb`, a screen in memory. StealthPlex finds both by itself:
 
-- **Browser:** a server has no screen. Install Camoucat, which needs none, or install Chrome and `Xvfb` (`sudo apt install xvfb`); StealthPlex starts `Xvfb` by itself.
+```bash
+curl -fsS https://dl.brave.com/install.sh | sh
+sudo apt install xvfb
+```
+
+The same in Docker:
+
+```dockerfile
+FROM python:3.13-slim
+RUN apt-get update && apt-get install -y curl xvfb && curl -fsS https://dl.brave.com/install.sh | sh
+RUN pip install "StealthPlex[all]"
+```
+
+Other providers may behave differently, so measure yours: `python tests/test_server.py smart` from this repository.
+
+- **Screen:** Brave needs `Xvfb`. Cloudflare refuses it with `headless=True`.
 - **Docker:** start the container with `docker run --init`. Without it, ended browser processes stay in the process list as zombies.
 - **IP address:** many sites distrust data-center addresses, and no engine can change that. Use a proxy. The browser and the fast requests both go through it, because a pass only counts for the address that earned it. Use a proxy that keeps one address, not one that changes it on every request.
 - **Options:** `Fetch(headless=True)` always hides the browser, `headless=False` always shows it. `browser_timeout=90` is the time all browsers together may take for one request. `timeout=` on a request counts for the fast engines only.

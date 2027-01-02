@@ -16,6 +16,8 @@ Install the optional engine dependency:
 uv sync --extra seleniumbase
 ```
 
+It uses the Google Chrome on your machine. On Linux `Fetch()` starts [Brave](https://brave.com/linux/) instead when it is installed, because Cloudflare refuses Chrome on Linux servers.
+
 ---
 
 ## 2. API Reference & Usage

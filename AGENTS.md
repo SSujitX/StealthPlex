@@ -31,7 +31,9 @@
 
 - Core install has no engines; `Fetch(engine=...)` needs the matching extra
 - `DEFAULT_FALLBACK`: curl_cffi→wreq→seleniumbase→scrapling→camoucat (installed only);
-  on Linux without a screen camoucat is the first browser
+  on Linux without a screen seleniumbase with Brave comes first, without Brave camoucat
+- On Linux the seleniumbase engine starts Brave if installed: Cloudflare refuses Chrome, Edge
+  and camoucat on Linux servers, and also Brave with `headless=True`
 - cloudscraper is opt-in only: no PyPI release since 2023
 
 ## User API (two paths only)
@@ -92,7 +94,7 @@ StealthPlex/                         # repo root
     detect.py / blocks.py       # which kind of block a response is
     session.py / cookies.py     # cookies per site, earned passes
     identity.py                 # Cookie, Identity (browser that earned a pass)
-    browsers.py                 # Chrome lookup, Xvfb
+    browsers.py                 # Chrome and Brave lookup, Xvfb
     processes.py                # worker processes: time limit, no process or file left behind
     install.py / __main__.py    # python -m StealthPlex install|status
     engines/
