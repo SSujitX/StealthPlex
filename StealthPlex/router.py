@@ -16,6 +16,7 @@ from StealthPlex.engines.base import Engine
 from StealthPlex.engines.registry import create_engine, installed_engine_ids
 from StealthPlex.exceptions import EngineUnavailable, EscalationExhausted, FetchError
 from StealthPlex.fallback import resolve_fallback_chain
+from StealthPlex.headers import natural_headers
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import classify_error, followed_redirect, redact
 from StealthPlex.response import Response
@@ -146,6 +147,9 @@ class Router:
         }
         browser_options.setdefault("headless", self._headless)
         browser_options["params"] = kwargs.get("params")
+        kwargs["headers"] = natural_headers(
+            method.upper(), url, kwargs.get("headers"), json=kwargs.get("json")
+        )
         options = {key: value for key, value in kwargs.items() if value is not None}
         return _Job(method.upper(), url, proxy, cookies, options, browser_options)
 
@@ -205,10 +209,13 @@ class Router:
                     failure = "other"
                 trail.errors[engine_id] = redact(f"{type(exc).__name__}: {exc}", job.proxy)
                 trail.unreachable = failure == "unreachable"
-                if failure in ("unreachable", "connect") and not last_try:
+                again = failure in ("unreachable", "connect") or (
+                    failure == "dropped" and job.method in _SAFE_TO_REPEAT
+                )
+                if again and not last_try:
                     yield Pause(_RETRY_PAUSE)
                     continue
-                if failure == "other" and job.method not in _SAFE_TO_REPEAT:
+                if failure in ("other", "dropped") and job.method not in _SAFE_TO_REPEAT:
                     raise FetchError(
                         f"{job.method} {job.url} failed in {engine_id} and may have reached the "
                         f"site, so it was not sent again: {trail.errors[engine_id]}"

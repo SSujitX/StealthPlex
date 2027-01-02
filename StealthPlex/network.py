@@ -4,20 +4,24 @@ import re
 from typing import Literal
 from urllib.parse import quote, unquote
 
-Failure = Literal["unreachable", "connect", "not_sent", "other"]
+Failure = Literal["unreachable", "connect", "dropped", "not_sent", "other"]
 
 _CURL_UNREACHABLE = frozenset({5, 6, 7, 97})
-_CURL_CONNECT = frozenset({35})
+_CURL_CONNECT = frozenset({35, 96})
+# The connection broke after the request went out, often because it was kept open too long.
+_CURL_DROPPED = frozenset({16, 18, 52, 55, 56, 92, 95})
 
 
 def classify_error(exc: BaseException) -> Failure:
-    """Sort an error: site unreachable, connection glitch, option refused, anything else."""
+    """Sort an error: unreachable, no or a broken connection, option refused, anything else."""
     if isinstance(exc, TypeError) and "unexpected keyword argument" in str(exc):
         return "not_sent"
     code = getattr(exc, "code", None)
     if isinstance(code, int):
         if code in _CURL_UNREACHABLE:
             return "unreachable"
+        if code in _CURL_DROPPED:
+            return "dropped"
         return "connect" if code in _CURL_CONNECT else "other"
     text = str(exc).lower()
     if "is_connect error" not in text:

@@ -9,6 +9,7 @@ from StealthPlex.types import EngineId, EngineKind
 
 BROWSER_OPTIONS = frozenset({"headless", "solve_captcha", "solve_cloudflare"})
 HTTP_TIMEOUT = 30.0
+CONNECT_TIMEOUT = 10.0
 
 
 class Engine(Protocol):
@@ -57,8 +58,8 @@ def is_importable(package: str) -> bool:
 
 
 def merge_identity(
-    headers: dict[str, str] | None, identity: Identity | None
-) -> dict[str, str] | None:
+    headers: dict[str, str | None] | None, identity: Identity | None
+) -> dict[str, str | None] | None:
     """Put the identity that earned a pass over the request headers."""
     if identity is None:
         return headers

@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import re
-from functools import lru_cache
+import sys
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from StealthPlex.cookies import cookie_jar, parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
+    CONNECT_TIMEOUT,
     HTTP_TIMEOUT,
     is_importable,
     merge_identity,
@@ -22,7 +22,8 @@ if TYPE_CHECKING:
     from curl_cffi.requests import Response as CurlResponse
 
 # Requests one async client sends at the same time; more of them wait for their turn.
-_MOST_AT_ONCE = 500
+# Windows can watch only 512 connections in one event loop.
+_MOST_AT_ONCE = 400 if sys.platform == "win32" else 1000
 
 
 def _normalize_headers(headers: Any) -> dict[str, str]:
@@ -63,17 +64,12 @@ def _received_cookies(upstream: CurlResponse) -> tuple[Cookie, ...]:
     return tuple(found)
 
 
-@lru_cache(maxsize=2)
-def _latest_impersonate(family: str = "chrome") -> str:
-    """Find the newest fingerprint of a browser family in curl_cffi BrowserType."""
-    from curl_cffi.requests import BrowserType
-
-    best_ver, best_name = 0, family
-    for name in dir(BrowserType):
-        m = re.fullmatch(rf"{family}(\d+)", name)
-        if m and int(m.group(1)) > best_ver:
-            best_ver, best_name = int(m.group(1)), name
-    return best_name
+def _time_limits(timeout: Any) -> Any:
+    """Split the seconds of a request, so that a dead host is noticed after ten."""
+    if not isinstance(timeout, (int, float)):
+        return timeout
+    connect = min(CONNECT_TIMEOUT, timeout)
+    return (connect, timeout - connect)
 
 
 def _arguments(
@@ -95,7 +91,8 @@ def _arguments(
     for name in (*BROWSER_OPTIONS, "stream"):
         kwargs.pop(name, None)
     if identity is not None:
-        kwargs.setdefault("impersonate", _latest_impersonate(identity.family))
+        # curl_cffi takes the plain name of a browser for its newest version.
+        kwargs.setdefault("impersonate", identity.family)
     if proxy is not None:
         kwargs["proxy"] = proxy
     return {
@@ -106,7 +103,7 @@ def _arguments(
         "params": params,
         "data": data,
         "json": json,
-        "timeout": HTTP_TIMEOUT if timeout is None else timeout,
+        "timeout": _time_limits(HTTP_TIMEOUT if timeout is None else timeout),
         **kwargs,
     }
 
@@ -131,7 +128,7 @@ class CurlCffiEngine:
         if self._session is None:
             from curl_cffi.requests import Session
 
-            self._session = Session(impersonate=_latest_impersonate(), discard_cookies=True)
+            self._session = Session(impersonate="chrome", discard_cookies=True)
         return self._session
 
     @property
@@ -143,7 +140,7 @@ class CurlCffiEngine:
             from curl_cffi.requests import AsyncSession
 
             session = self._async_sessions[loop] = AsyncSession(
-                impersonate=_latest_impersonate(),
+                impersonate="chrome",
                 discard_cookies=True,
                 max_clients=_MOST_AT_ONCE,
             )

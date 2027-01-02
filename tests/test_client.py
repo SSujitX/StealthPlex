@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -14,14 +15,17 @@ from typing import Any
 from unittest import mock
 
 from StealthPlex import AsyncFetch, Fetch, fallback, router
+from StealthPlex.browsers import BROWSER_SLOTS
 from StealthPlex.cookies import cookie_matches, parse_set_cookie
 from StealthPlex.engines import registry
-from StealthPlex.engines.base import HTTP_TIMEOUT, is_importable
+from StealthPlex.engines.base import CONNECT_TIMEOUT, HTTP_TIMEOUT, is_importable
 from StealthPlex.engines.registry import create_engine
 from StealthPlex.exceptions import EscalationExhausted, FetchError
 from StealthPlex.fallback_client import FallbackClient
+from StealthPlex.headers import natural_headers
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
+from StealthPlex.processes import STOP
 from StealthPlex.response import Response
 from StealthPlex.session import Session
 
@@ -600,6 +604,107 @@ def test_order_follows_headless() -> None:
     assert seen == [None, True, False]
 
 
+def test_headers_fit_the_request() -> None:
+    """A page, a form and an API call get the headers a browser sends with them."""
+    url, page = "https://shop.example.com:8443/api?x=1", "https://shop.example.com:8443/"
+    assert natural_headers("GET", url, None) is None, "a first visit needs no extra headers"
+    assert natural_headers("GET", url, {"X-Own": "1"}) == {"X-Own": "1"}
+    form = natural_headers("POST", url, None)
+    assert form == {"Sec-Fetch-Site": "same-origin", "Referer": page, "Origin": page[:-1]}
+    call = natural_headers("POST", url, {"accept": "text/plain"}, json={})
+    assert call["Sec-Fetch-Mode"] == "cors" and call["Upgrade-Insecure-Requests"] is None
+    assert call["accept"] == "text/plain" and "Accept" not in call, "own headers win"
+    for method, own in (("DELETE", None), ("GET", {"Accept": "application/json"})):
+        assert natural_headers(method, url, own)["Sec-Fetch-Dest"] == "empty", method
+    for start, relation in (
+        ("https://www.example.com/a", "same-site"), ("https://search.test/?q=1", "cross-site"),
+        ("https://shop.example.com:8443/b", "same-origin"),
+    ):
+        sent = natural_headers("GET", url, {"Referer": start})
+        assert sent == {"Sec-Fetch-Site": relation, "Referer": start}, sent
+
+
+def test_broken_connection_is_tried_again() -> None:
+    """A kept connection the site has closed costs nothing, but a form never goes out twice."""
+    class Dropped(Exception):
+        """What curl_cffi raises when the connection breaks."""
+
+        code = 56
+
+    def site(method: str, url: str, options: dict[str, Any]) -> Response:
+        if len(fast.calls) == 1:
+            raise Dropped("connection reset")
+        return make_response("curl_cffi", 200, "page", url)
+
+    fast = FakeHttp("curl_cffi", site)
+    with Engines(curl_cffi=fast), mock.patch.object(router, "_RETRY_PAUSE", 0.0):
+        assert Fetch().get(SITE).text == "page" and len(fast.calls) == 2
+        fast.calls.clear()
+        try:
+            Fetch().post(SITE, data={"a": "1"})
+        except FetchError:
+            assert len(fast.calls) == 1
+        else:
+            raise AssertionError("the form may have reached the site")
+
+
+def test_browsers_for_two_sites_run_side_by_side() -> None:
+    """Different sites do not wait for each other, and never more browsers than allowed run."""
+    running, most = [], []
+
+    def slow(method: str, url: str, options: dict[str, Any]) -> Response:
+        running.append(url)
+        most.append(len(running))
+        time.sleep(0.2)
+        running.remove(url)
+        host = url.split("/")[2]
+        earned = Cookie("cf_clearance", "PASS", host, secure=True)
+        return make_response("b", 200, "page", url, identity=CHROME, cookie_list=(earned,))
+
+    for allowed in (1, 2):
+        most.clear()
+        browser = FakeBrowser("seleniumbase", slow)
+        with (
+            Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), seleniumbase=browser),
+            mock.patch.object(router, "BROWSER_SLOTS", threading.BoundedSemaphore(allowed)),
+        ):
+            fetch = Fetch()
+            threads = [
+                threading.Thread(target=fetch.get, args=(f"https://{name}.test/",))
+                for name in ("one", "two", "three", "one")
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        assert max(most) == allowed and len(browser.calls) == 3, (allowed, most)
+
+
+def test_cancelled_task_ends_its_browser() -> None:
+    """Cancelling an async request stops the browser and lets the next one start."""
+    ended: list[bool] = []
+
+    def stuck(method: str, url: str, options: dict[str, Any]) -> Response:
+        ended.append(STOP.get().wait(10))
+        raise RuntimeError("stopped")
+
+    async def main() -> None:
+        fetch = AsyncFetch()
+        task = asyncio.create_task(fetch.get(SITE))
+        while not browser.calls:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.wait([task])
+        assert task.cancelled() and ended == [True]
+        assert not fetch._session.gate(SITE, None).locked()
+        with BROWSER_SLOTS:
+            pass
+
+    browser = FakeBrowser("seleniumbase", stuck)
+    with Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), seleniumbase=browser):
+        asyncio.run(main())
+
+
 def test_saved_cookies() -> None:
     """Expired cookies are not sent, and a cookie given for one request wins."""
     fast = FakeHttp("curl_cffi", lambda method, url, _: make_response("curl_cffi", 200, "", url))
@@ -850,7 +955,9 @@ def test_http_engines_never_wait_forever() -> None:
         def request(self, *_: object, **options: Any) -> None:
             """Note the timeout that would be used."""
             limit = options["timeout"]
-            seen.append(limit if isinstance(limit, float) else limit.total_seconds())
+            if isinstance(limit, tuple):
+                assert limit[0] <= CONNECT_TIMEOUT
+            seen.append(sum(limit) if isinstance(limit, tuple) else limit.total_seconds())
             raise Stop
 
     for name, attribute in (("curl_cffi", "_session"), ("wreq", "_client")):
@@ -879,9 +986,10 @@ def test_inside_asyncio() -> None:
 
 
 def main() -> None:
-    """Run every check in this file."""
+    """Run every check with Fetch and AsyncFetch, or with one of them: sync or async."""
     checks = [(name, check) for name, check in globals().items() if name.startswith("test_")]
-    for kind in (Fetch, AsyncInThreads):
+    kinds = {"sync": Fetch, "async": AsyncInThreads}
+    for kind in [kinds[name] for name in sys.argv[1:]] or kinds.values():
         globals()["Fetch"] = kind
         for name, check in checks:
             check()

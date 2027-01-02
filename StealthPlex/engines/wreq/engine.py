@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from StealthPlex.cookies import parse_set_cookies
 from StealthPlex.engines.base import (
     BROWSER_OPTIONS,
+    CONNECT_TIMEOUT,
     HTTP_TIMEOUT,
     is_importable,
     merge_identity,
@@ -51,7 +52,7 @@ def response_from_wreq(
     body: tuple[bytes, str] | None = None,
 ) -> Response:
     """Build StealthPlex Response from a wreq response and the cookies of redirects."""
-    content, text = body or (upstream.bytes(), upstream.text())
+    content, text = body or (bytes(upstream.bytes()), upstream.text())
     steps = [(step.headers, str(step.previous)) for step in upstream.history]
     steps.append((upstream.headers, str(upstream.url)))
     received = (*on_the_way, *(c for headers, url in steps for c in _set_cookies(headers, url)))
@@ -135,7 +136,8 @@ def _call(
     if identity is not None:
         req_kwargs.setdefault("emulation", _latest_wreq_emulation(identity.family))
     if headers is not None:
-        req_kwargs["headers"] = headers
+        # wreq cannot take away a header of its browser profile.
+        req_kwargs["headers"] = {k: v for k, v in headers.items() if v is not None}
     if proxy is not None:
         req_kwargs["proxy"] = Proxy.all(proxy)
     if json is not None:
@@ -162,6 +164,14 @@ def _call(
     return _Call(getattr(Method, method.upper()), url, req_kwargs, hops, on_the_way)
 
 
+def _client_options() -> dict[str, Any]:
+    """Return the settings of both clients."""
+    return {
+        "emulation": _latest_wreq_emulation(),
+        "connect_timeout": datetime.timedelta(seconds=CONNECT_TIMEOUT),
+    }
+
+
 class WreqEngine:
     """wreq engine adapter with a blocking and an async client."""
 
@@ -179,7 +189,7 @@ class WreqEngine:
         if self._client is None:
             from wreq.blocking import Client
 
-            self._client = Client(emulation=_latest_wreq_emulation())
+            self._client = Client(**_client_options())
         return self._client
 
     @property
@@ -188,7 +198,7 @@ class WreqEngine:
         if self._async_client is None:
             from wreq import Client
 
-            self._async_client = Client(emulation=_latest_wreq_emulation())
+            self._async_client = Client(**_client_options())
         return self._async_client
 
     @property
@@ -218,7 +228,7 @@ class WreqEngine:
         except Exception as exc:
             exc.redirect_count = len(call.hops)
             raise
-        body = (await upstream.bytes(), await upstream.text())
+        body = (bytes(await upstream.bytes()), await upstream.text())
         return response_from_wreq(
             upstream, attempts=(self.id,), on_the_way=call.on_the_way, body=body
         )
