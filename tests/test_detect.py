@@ -510,6 +510,21 @@ def test_short_cloudflare_error_in_a_browser() -> None:
         _expect(page, "cloudflare", kind, code)
 
 
+def test_akamai_check_pages() -> None:
+    """adidas.com sends Akamai's check with status 200; its name alone on a page is no check."""
+    check = (
+        "<html><body><script src='/a/b?v=1&amp;t=2'></script>"
+        '<div id="sec-if-cpt-container"><p>Powered and protected by</p></div></body></html>'
+    )
+    wait = '<script>xhr.open("POST", "/_sec/verify?provider=interstitial", false);</script>'
+    html = {"content-type": "text/html"}
+    for body in (check, wait):
+        for status in (200, 428):
+            _expect(_response(status=status, headers=html, body=body), "akamai", "challenge")
+    article = "<h1>Akamai</h1><p>The page has an element sec-if-cpt-container.</p>"
+    assert detect_block(_response(status=200, headers=html, body=article)) is None
+
+
 def test_imperva_script_page() -> None:
     """A refused page that holds only Imperva's script is its check; one with text is not."""
     script = '<html><head></head><body><script src="/_Incapsula_Resource?SWJ=7"></script>{}</body>'

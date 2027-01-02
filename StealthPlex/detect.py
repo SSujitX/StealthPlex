@@ -284,11 +284,13 @@ def _cf_code_allowed(low: str, status: int, headers: dict[str, str]) -> bool:
 
 
 def _script_check(low: str, retry_after: float | None) -> Block | None:
-    """Detect the pages of AWS and Kasada that hold nothing but their script."""
+    """Detect the pages of AWS, Akamai and Kasada that hold nothing but their script."""
     if "awswafintegration" in low and "challenge-container" in low:
         return Block("aws_waf", "challenge", retry_after=retry_after)
     if "awswafcaptcha" in low and "captcha-container" in low:
         return Block("aws_waf", "captcha", retry_after=retry_after)
+    if 'id="sec-if-cpt-container"' in low or "/_sec/verify?provider=interstitial" in low:
+        return Block("akamai", "challenge", retry_after=retry_after)
     if "kpsdk" in low and _KASADA_SCRIPT_RE.search(low) and not _visible_text(low):
         return Block("kasada", "challenge", retry_after=retry_after)
     return None

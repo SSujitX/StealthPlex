@@ -19,6 +19,7 @@ _OTHER_CHECKS = (
     "captcha-delivery.com",
     "_incapsula_resource",
     "sec-if-cpt-container",
+    "/_sec/verify?provider=interstitial",
     "/ips.js",
     "kpsdk",
     "px-captcha",
