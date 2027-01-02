@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -18,14 +19,9 @@ from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
 
 if TYPE_CHECKING:
+    from wreq import Client as AsyncClient
     from wreq.blocking import Client as BlockingClient
     from wreq.blocking import Response as WreqResponse
-
-
-def _blocking_client() -> type[BlockingClient]:
-    from wreq.blocking import Client
-
-    return Client
 
 
 def _text(raw: Any) -> str:
@@ -52,9 +48,10 @@ def response_from_wreq(
     engine: EngineId = "wreq",
     attempts: tuple[str, ...] = (),
     on_the_way: Iterable[Cookie] = (),
+    body: tuple[bytes, str] | None = None,
 ) -> Response:
-    """Build StealthPlex Response from wreq blocking Response and the cookies of redirects."""
-    content = upstream.bytes()
+    """Build StealthPlex Response from a wreq response and the cookies of redirects."""
+    content, text = body or (upstream.bytes(), upstream.text())
     steps = [(step.headers, str(step.previous)) for step in upstream.history]
     steps.append((upstream.headers, str(upstream.url)))
     received = (*on_the_way, *(c for headers, url in steps for c in _set_cookies(headers, url)))
@@ -64,7 +61,7 @@ def response_from_wreq(
         status_code=status,
         headers=_normalize_headers(upstream.headers),
         content=content,
-        text=upstream.text(),
+        text=text,
         url=str(upstream.url),
         cookies={cookie.name: cookie.value for cookie in received},
         engine=engine,
@@ -88,11 +85,89 @@ def _latest_wreq_emulation(family: str = "chrome") -> Any:
     return best_emu
 
 
+@dataclass(slots=True)
+class _Call:
+    """One request in the words of wreq, and the redirects it went through."""
+
+    method: Any
+    url: str
+    options: dict[str, Any]
+    hops: list[str]
+    on_the_way: list[Cookie]
+
+
+def _call(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    cookies: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    data: Any = None,
+    json: Any = None,
+    timeout: float | None = None,
+    proxy: str | None = None,
+    cookie_list: tuple[Cookie, ...] = (),
+    identity: Identity | None = None,
+    **kwargs: Any,
+) -> _Call:
+    """Translate one request into the arguments of wreq."""
+    from wreq import Method, Proxy
+    from wreq.cookie import Cookie as WreqCookie
+    from wreq.cookie import Jar
+    from wreq.redirect import Policy as Redirects
+
+    skip = BROWSER_OPTIONS | {"stream", "allow_redirects"}
+    req_kwargs: dict[str, Any] = {k: v for k, v in kwargs.items() if k not in skip}
+    follow = kwargs.get("allow_redirects") is not False
+    hops: list[str] = []
+    on_the_way: list[Cookie] = []
+
+    def next_hop(attempt: Any) -> Any:
+        """Follow up to 30 redirects, note them and keep their cookies."""
+        hops.append(attempt.next)
+        on_the_way.extend(_set_cookies(attempt.headers, str(attempt.previous[-1])))
+        return attempt.follow() if len(hops) <= 30 else attempt.error("too many redirects")
+
+    rule = Redirects.custom(next_hop) if follow else Redirects.none()
+    req_kwargs.setdefault("redirect", rule)
+    headers = merge_identity(headers, identity)
+    if identity is not None:
+        req_kwargs.setdefault("emulation", _latest_wreq_emulation(identity.family))
+    if headers is not None:
+        req_kwargs["headers"] = headers
+    if proxy is not None:
+        req_kwargs["proxy"] = Proxy.all(proxy)
+    if json is not None:
+        req_kwargs["json"] = json
+    if data is not None:
+        form = isinstance(data, (dict, list, tuple))
+        req_kwargs["form" if form else "body"] = data
+    if params is not None:
+        req_kwargs["query"] = params
+    seconds = HTTP_TIMEOUT if timeout is None else timeout
+    req_kwargs["timeout"] = datetime.timedelta(seconds=seconds)
+    jar = Jar()
+    for item in cookie_list:
+        scheme = "https" if item.secure else "http"
+        domain = None if item.host_only else item.domain
+        host = f"[{item.domain}]" if ":" in item.domain else item.domain
+        jar.add(
+            WreqCookie(item.name, item.value, domain, item.path, secure=item.secure),
+            f"{scheme}://{host}{item.path}",
+        )
+    for name, value in (cookies or {}).items():
+        jar.add(WreqCookie(str(name), str(value), path="/"), url)
+    req_kwargs["cookie_provider"] = jar
+    return _Call(getattr(Method, method.upper()), url, req_kwargs, hops, on_the_way)
+
+
 class WreqEngine:
-    """wreq engine adapter; blocking.Client for StealthPlex fallback chain."""
+    """wreq engine adapter with a blocking and an async client."""
 
     def __init__(self) -> None:
         self._client: BlockingClient | None = None
+        self._async_client: AsyncClient | None = None
 
     @property
     def id(self) -> EngineId:
@@ -102,10 +177,19 @@ class WreqEngine:
     def client(self) -> BlockingClient:
         """Return wreq blocking Client with latest Chrome emulation."""
         if self._client is None:
-            self._client = _blocking_client()(
-                emulation=_latest_wreq_emulation(),
-            )
+            from wreq.blocking import Client
+
+            self._client = Client(emulation=_latest_wreq_emulation())
         return self._client
+
+    @property
+    def async_client(self) -> AsyncClient:
+        """Return the async wreq Client, which works in every event loop."""
+        if self._async_client is None:
+            from wreq import Client
+
+            self._async_client = Client(emulation=_latest_wreq_emulation())
+        return self._async_client
 
     @property
     def kind(self) -> EngineKind:
@@ -116,85 +200,25 @@ class WreqEngine:
         """Return True when wreq package is installed."""
         return is_importable("wreq")
 
-    def request(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        data: Any = None,
-        json: Any = None,
-        timeout: float | None = None,
-        proxy: str | None = None,
-        cookie_list: tuple[Cookie, ...] = (),
-        identity: Identity | None = None,
-        **kwargs: Any,
-    ) -> Response:
-        """Perform HTTP request via wreq.blocking.Client."""
-        from wreq import Method, Proxy
-        from wreq.cookie import Cookie as WreqCookie
-        from wreq.cookie import Jar
-        from wreq.redirect import Policy as Redirects
-
-        method_map = {
-            "GET": Method.GET,
-            "POST": Method.POST,
-            "PUT": Method.PUT,
-            "PATCH": Method.PATCH,
-            "DELETE": Method.DELETE,
-            "HEAD": Method.HEAD,
-            "OPTIONS": Method.OPTIONS,
-            "TRACE": Method.TRACE,
-        }
-        wreq_method = method_map.get(method.upper(), Method.GET)
-        skip = BROWSER_OPTIONS | {"stream", "allow_redirects"}
-        req_kwargs: dict[str, Any] = {k: v for k, v in kwargs.items() if k not in skip}
-        follow = kwargs.get("allow_redirects") is not False
-        hops: list[str] = []
-        on_the_way: list[Cookie] = []
-
-        def next_hop(attempt: Any) -> Any:
-            """Follow up to 30 redirects, note them and keep their cookies."""
-            hops.append(attempt.next)
-            on_the_way.extend(_set_cookies(attempt.headers, str(attempt.previous[-1])))
-            return attempt.follow() if len(hops) <= 30 else attempt.error("too many redirects")
-
-        rule = Redirects.custom(next_hop) if follow else Redirects.none()
-        req_kwargs.setdefault("redirect", rule)
-        headers = merge_identity(headers, identity)
-        if identity is not None:
-            req_kwargs.setdefault("emulation", _latest_wreq_emulation(identity.family))
-        if headers is not None:
-            req_kwargs["headers"] = headers
-        if proxy is not None:
-            req_kwargs["proxy"] = Proxy.all(proxy)
-        if json is not None:
-            req_kwargs["json"] = json
-        if data is not None:
-            form = isinstance(data, (dict, list, tuple))
-            req_kwargs["form" if form else "body"] = data
-        if params is not None:
-            req_kwargs["query"] = params
-        seconds = HTTP_TIMEOUT if timeout is None else timeout
-        req_kwargs["timeout"] = datetime.timedelta(seconds=seconds)
-        jar = Jar()
-        for item in cookie_list:
-            scheme = "https" if item.secure else "http"
-            domain = None if item.host_only else item.domain
-            host = f"[{item.domain}]" if ":" in item.domain else item.domain
-            jar.add(
-                WreqCookie(item.name, item.value, domain, item.path, secure=item.secure),
-                f"{scheme}://{host}{item.path}",
-            )
-        for name, value in (cookies or {}).items():
-            jar.add(WreqCookie(str(name), str(value), path="/"), url)
-        req_kwargs["cookie_provider"] = jar
-
+    def request(self, method: str, url: str, **options: Any) -> Response:
+        """Send one request; for the options see Engine.request."""
+        call = _call(method, url, **options)
         try:
-            upstream = self.client.request(wreq_method, url, **req_kwargs)
+            upstream = self.client.request(call.method, call.url, **call.options)
         except Exception as exc:
-            exc.redirect_count = len(hops)
+            exc.redirect_count = len(call.hops)
             raise
-        return response_from_wreq(upstream, attempts=(self.id,), on_the_way=on_the_way)
+        return response_from_wreq(upstream, attempts=(self.id,), on_the_way=call.on_the_way)
+
+    async def arequest(self, method: str, url: str, **options: Any) -> Response:
+        """Send one request without blocking the event loop."""
+        call = _call(method, url, **options)
+        try:
+            upstream = await self.async_client.request(call.method, call.url, **call.options)
+        except Exception as exc:
+            exc.redirect_count = len(call.hops)
+            raise
+        body = (await upstream.bytes(), await upstream.text())
+        return response_from_wreq(
+            upstream, attempts=(self.id,), on_the_way=call.on_the_way, body=body
+        )

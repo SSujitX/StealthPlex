@@ -9,17 +9,17 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-BROWSER_LOCK = threading.Lock()
+# Browsers that may run at the same time, for different sites; each needs about 0.5 GB.
+MOST_BROWSERS = max(1, min(3, (os.cpu_count() or 2) // 2))
+BROWSER_SLOTS = threading.BoundedSemaphore(MOST_BROWSERS)
 
 _DISPLAY_TIMEOUT = 10.0
 _STOP_TIMEOUT = 5.0
-_OWN_DISPLAY: str | None = None
-# Other threads must never see only one of DISPLAY and _OWN_DISPLAY changed.
-_DISPLAY_LOCK = threading.Lock()
 
 _CHROME_PATHS = (
     "/opt/google/chrome/chrome",
@@ -35,13 +35,17 @@ _BRAVE_ON_WINDOWS = "BraveSoftware/Brave-Browser/Application/brave.exe"
 _WINDOWS_ROOTS = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
 
 
+@dataclass(frozen=True, slots=True)
+class Screen:
+    """Where a browser opens: is a window possible, and the environment it needs for it."""
+
+    visible: bool
+    env: dict[str, str] = field(default_factory=dict)
+
+
 def without_display() -> bool:
     """True on a Linux machine that has no screen, such as a server."""
-    if not sys.platform.startswith("linux"):
-        return False
-    with _DISPLAY_LOCK:
-        display = os.environ.get("DISPLAY")
-        return not display or display == _OWN_DISPLAY
+    return sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
 
 
 def can_open_window() -> bool:
@@ -119,14 +123,13 @@ def _stop_process(process: subprocess.Popen[Any]) -> None:
 
 
 @contextmanager
-def virtual_display() -> Iterator[bool]:
-    """Give a server a screen through Xvfb; yields False when a window is impossible."""
-    global _OWN_DISPLAY
+def virtual_display() -> Iterator[Screen]:
+    """Give one browser on a server a screen of its own through Xvfb."""
     if not without_display():
-        yield True
+        yield Screen(visible=True)
         return
     if shutil.which("Xvfb") is None:
-        yield False
+        yield Screen(visible=False)
         return
     read_end, write_end = os.pipe()
     command = ["Xvfb", "-displayfd", str(write_end), "-screen", "0", "1920x1080x24"]
@@ -145,28 +148,12 @@ def virtual_display() -> Iterator[bool]:
         raise
     with suppress(OSError):
         os.close(write_end)
-    previous_display = os.environ.get("DISPLAY")
-    previous_own = _OWN_DISPLAY
-    changed = False
     try:
         number = _read_display_number(read_end, _DISPLAY_TIMEOUT)
-        if number:
-            display = f":{number}"
-            with _DISPLAY_LOCK:
-                _OWN_DISPLAY = display
-                os.environ["DISPLAY"] = display
-            changed = True
-        else:
+        if not number:
             _stop_process(process)
-        yield bool(number)
+        yield Screen(bool(number), {"DISPLAY": f":{number}"} if number else {})
     finally:
-        if changed:
-            with _DISPLAY_LOCK:
-                if previous_display is None:
-                    os.environ.pop("DISPLAY", None)
-                else:
-                    os.environ["DISPLAY"] = previous_display
-                _OWN_DISPLAY = previous_own
         _stop_process(process)
 
 

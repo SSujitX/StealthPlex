@@ -14,8 +14,8 @@ from StealthPlex.exceptions import (
     FetchError,
     StealthPlexError,
 )
-from StealthPlex.factory import Fetch
-from StealthPlex.fallback_client import FallbackClient
+from StealthPlex.factory import AsyncFetch, Fetch
+from StealthPlex.fallback_client import AsyncFallbackClient, FallbackClient
 from StealthPlex.response import Response
 from StealthPlex.types import DEFAULT_FALLBACK, EngineId
 
@@ -52,6 +52,8 @@ def scrapling_fetch() -> ScraplingProxy:
 
 __all__ = [
     "DEFAULT_FALLBACK",
+    "AsyncFallbackClient",
+    "AsyncFetch",
     "Block",
     "CamoucatProxy",
     "CloudscraperProxy",

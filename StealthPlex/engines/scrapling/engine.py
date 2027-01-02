@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -149,8 +148,8 @@ class ScraplingEngine:
         seconds = timeout or 60.0
         solve = solve_captcha and solve_cloudflare
         python = self._python_executable or sys.executable
-        with virtual_display() as visible:
-            hidden = headless if headless is not None else not visible
+        with virtual_display() as screen:
+            hidden = headless if headless is not None else not screen.visible
             job: dict[str, Any] = {
                 "url": target,
                 "headless": hidden,
@@ -160,14 +159,13 @@ class ScraplingEngine:
                 "cookies": browser_cookies(url, cookies, cookie_list),
                 "proxy": proxy,
             }
-            env = dict(os.environ)
             result = run_worker(
                 self.id,
                 python,
                 self._worker_script,
                 job,
                 seconds,
-                env=env,
+                env=screen.env,
                 proxy=proxy,
             )
         if not result.get("ok"):

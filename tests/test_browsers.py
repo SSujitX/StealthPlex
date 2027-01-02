@@ -476,7 +476,9 @@ def test_browser_choice_knows_if_it_is_hidden() -> None:
             with (
                 mock.patch.object(seleniumbase_engine, "preferred_browser", pick),
                 mock.patch.object(
-                    seleniumbase_engine, "virtual_display", lambda w=window: nullcontext(w)
+                    seleniumbase_engine,
+                    "virtual_display",
+                    lambda w=window: nullcontext(browsers.Screen(w, {"DISPLAY": ":5"})),
                 ),
             ):
                 answer = engine.request("GET", "https://a.test/", timeout=5.0, headless=asked)
@@ -596,8 +598,8 @@ def test_seleniumbase_proxy_formats_and_errors() -> None:
             raise AssertionError(f"expected FetchError for {bad_proxy}")
 
 
-def test_virtual_display_pipes_marker_restore_and_kill() -> None:
-    """virtual_display closes pipes, keeps without_display True, restores DISPLAY, kills Xvfb."""
+def test_virtual_display_pipes_screen_and_kill() -> None:
+    """virtual_display closes pipes, leaves this program's DISPLAY alone and kills Xvfb."""
     # 1. Popen failure closes both pipe ends
     closed: list[int] = []
     with (
@@ -618,7 +620,7 @@ def test_virtual_display_pipes_marker_restore_and_kill() -> None:
             raise AssertionError("Popen failure must propagate")
     assert set(closed) == {101, 102}, f"both pipes must close, got {closed}"
 
-    # 2. Marker keeps without_display() True, restores previous DISPLAY, kills hung Xvfb
+    # 2. The screen is only for the browser; a hung Xvfb is killed
     class _StubbornXvfb:
         def __init__(self) -> None:
             self.terminated = False
@@ -646,7 +648,6 @@ def test_virtual_display_pipes_marker_restore_and_kill() -> None:
         return _reader
 
     stubborn = _StubbornXvfb()
-    other_thread_seen: list[bool] = []
     saved_display = os.environ.get("DISPLAY")
     os.environ["DISPLAY"] = ""
     try:
@@ -660,24 +661,15 @@ def test_virtual_display_pipes_marker_restore_and_kill() -> None:
             mock.patch.object(browsers, "_STOP_TIMEOUT", 0.05),
         ):
             try:
-                with browsers.virtual_display() as visible:
-                    assert visible is True
-                    assert os.environ.get("DISPLAY") == ":77"
-                    assert browsers.without_display() is True
-                    t = threading.Thread(
-                        target=lambda: other_thread_seen.append(browsers.without_display())
-                    )
-                    t.start()
-                    t.join()
+                with browsers.virtual_display() as screen:
+                    assert screen == browsers.Screen(True, {"DISPLAY": ":77"})
+                    assert os.environ.get("DISPLAY") == "" and browsers.without_display()
                     raise RuntimeError("body boom")
             except RuntimeError as exc:
                 assert str(exc) == "body boom"
             else:
                 raise AssertionError("with body exception must not be hidden")
-        assert other_thread_seen == [True]
         assert stubborn.terminated and stubborn.killed
-        assert os.environ.get("DISPLAY") == ""
-        assert browsers._OWN_DISPLAY is None
     finally:
         if saved_display is None:
             os.environ.pop("DISPLAY", None)
@@ -710,9 +702,8 @@ def test_virtual_display_pipes_marker_restore_and_kill() -> None:
             mock.patch.object(browsers.subprocess, "Popen", return_value=silent),
             mock.patch.object(browsers, "_read_display_number", side_effect=_close_and_return("")),
         ):
-            with browsers.virtual_display() as visible:
-                assert visible is False
-                assert "DISPLAY" not in os.environ
+            with browsers.virtual_display() as screen:
+                assert screen == browsers.Screen(visible=False)
                 assert silent.terminated
     finally:
         if saved_display is not None:

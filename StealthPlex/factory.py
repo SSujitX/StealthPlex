@@ -10,7 +10,7 @@ from StealthPlex.engines.scrapling import ScraplingProxy
 from StealthPlex.engines.seleniumbase import SeleniumBaseProxy
 from StealthPlex.engines.wreq import WreqProxy
 from StealthPlex.exceptions import EngineNotImplemented, EngineUnavailable, FetchConfigError
-from StealthPlex.fallback_client import FallbackClient
+from StealthPlex.fallback_client import AsyncFallbackClient, FallbackClient
 from StealthPlex.types import EngineId
 
 _PROXIES: dict[str, type[Any]] = {
@@ -97,3 +97,16 @@ def Fetch(
     if not handle.installed():
         raise EngineUnavailable(engine, "see README.md for install")
     return handle
+
+
+def AsyncFetch(
+    *,
+    fallback: list[EngineId] | None = None,
+    proxy: str | None = None,
+    headless: bool | None = None,
+    browser_timeout: float = 90.0,
+) -> AsyncFallbackClient:
+    """Create the async twin of ``Fetch()``: ``page = await AsyncFetch().get(url)``."""
+    return AsyncFallbackClient(
+        fallback=fallback, proxy=proxy, headless=headless, browser_timeout=browser_timeout
+    )

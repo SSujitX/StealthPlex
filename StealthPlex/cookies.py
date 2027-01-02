@@ -37,6 +37,15 @@ def _is_shared_suffix(domain: str) -> bool:
     return len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _SHARED_SECOND_LEVEL
 
 
+def site_of(url: str) -> str:
+    """Return the part of the host name that belongs to one owner, such as example.com."""
+    host = host_of(url)
+    if _is_ip(host):
+        return host
+    labels = host.split(".")
+    return ".".join(labels[-3 if _is_shared_suffix(".".join(labels[-2:])) else -2 :])
+
+
 def domain_matches(host: str, domain: str, *, host_only: bool = False) -> bool:
     """True if a cookie for domain may be sent to host."""
     host, domain = host.lower(), domain.lower().lstrip(".")

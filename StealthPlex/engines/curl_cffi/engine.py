@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 from StealthPlex.cookies import cookie_jar, parse_set_cookies
 from StealthPlex.engines.base import (
@@ -16,15 +18,11 @@ from StealthPlex.response import Response
 from StealthPlex.types import EngineId, EngineKind
 
 if TYPE_CHECKING:
+    from curl_cffi.requests import AsyncSession, Session
     from curl_cffi.requests import Response as CurlResponse
-    from curl_cffi.requests import Session
 
-
-def _import_curl_cffi_session() -> type[Session]:
-    """Import curl_cffi Session; raises ImportError when extra is missing."""
-    from curl_cffi.requests import Session
-
-    return Session
+# Requests one async client sends at the same time; more of them wait for their turn.
+_MOST_AT_ONCE = 500
 
 
 def _normalize_headers(headers: Any) -> dict[str, str]:
@@ -78,11 +76,49 @@ def _latest_impersonate(family: str = "chrome") -> str:
     return best_name
 
 
+def _arguments(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    cookies: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    data: Any = None,
+    json: Any = None,
+    timeout: float | None = None,
+    proxy: str | None = None,
+    cookie_list: tuple[Cookie, ...] = (),
+    identity: Identity | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Translate one request into the arguments of curl_cffi; kwargs go through unchanged."""
+    for name in (*BROWSER_OPTIONS, "stream"):
+        kwargs.pop(name, None)
+    if identity is not None:
+        kwargs.setdefault("impersonate", _latest_impersonate(identity.family))
+    if proxy is not None:
+        kwargs["proxy"] = proxy
+    return {
+        "method": method.upper(),
+        "url": url,
+        "headers": merge_identity(headers, identity),
+        "cookies": cookie_jar(url, cookies, cookie_list),
+        "params": params,
+        "data": data,
+        "json": json,
+        "timeout": HTTP_TIMEOUT if timeout is None else timeout,
+        **kwargs,
+    }
+
+
 class CurlCffiEngine:
-    """curl_cffi engine adapter; session.request for StealthPlex fallback chain."""
+    """curl_cffi engine adapter; one Session, and one AsyncSession per event loop."""
 
     def __init__(self) -> None:
         self._session: Session | None = None
+        self._async_sessions: WeakKeyDictionary[asyncio.AbstractEventLoop, AsyncSession] = (
+            WeakKeyDictionary()
+        )
 
     @property
     def id(self) -> EngineId:
@@ -93,11 +129,25 @@ class CurlCffiEngine:
     def session(self) -> Session:
         """Return curl_cffi Session with latest Chrome impersonation."""
         if self._session is None:
-            self._session = _import_curl_cffi_session()(
+            from curl_cffi.requests import Session
+
+            self._session = Session(impersonate=_latest_impersonate(), discard_cookies=True)
+        return self._session
+
+    @property
+    def async_session(self) -> AsyncSession:
+        """Return the AsyncSession of the running event loop."""
+        loop = asyncio.get_running_loop()
+        session = self._async_sessions.get(loop)
+        if session is None:
+            from curl_cffi.requests import AsyncSession
+
+            session = self._async_sessions[loop] = AsyncSession(
                 impersonate=_latest_impersonate(),
                 discard_cookies=True,
+                max_clients=_MOST_AT_ONCE,
             )
-        return self._session
+        return session
 
     @property
     def kind(self) -> EngineKind:
@@ -108,39 +158,24 @@ class CurlCffiEngine:
         """Return True when curl-cffi package is installed."""
         return is_importable("curl_cffi")
 
-    def request(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        data: Any = None,
-        json: Any = None,
-        timeout: float | None = None,
-        proxy: str | None = None,
-        cookie_list: tuple[Cookie, ...] = (),
-        identity: Identity | None = None,
-        **kwargs: Any,
-    ) -> Response:
-        """Perform HTTP request via session.request; kwargs forwarded to curl_cffi."""
-        for name in BROWSER_OPTIONS:
-            kwargs.pop(name, None)
-        kwargs.pop("stream", None)
-        if identity is not None:
-            kwargs.setdefault("impersonate", _latest_impersonate(identity.family))
-        if proxy is not None:
-            kwargs["proxy"] = proxy
-        upstream = self.session.request(
-            method=method.upper(),
-            url=url,
-            headers=merge_identity(headers, identity),
-            cookies=cookie_jar(url, cookies, cookie_list),
-            params=params,
-            data=data,
-            json=json,
-            timeout=HTTP_TIMEOUT if timeout is None else timeout,
-            **kwargs,
-        )
+    def request(self, method: str, url: str, **options: Any) -> Response:
+        """Send one request; for the options see Engine.request."""
+        upstream = self.session.request(**_arguments(method, url, **options))
         return response_from_curl(upstream, attempts=(self.id,))
+
+    async def arequest(self, method: str, url: str, **options: Any) -> Response:
+        """Send one request without blocking the event loop."""
+        upstream = await self.async_session.request(**_arguments(method, url, **options))
+        return response_from_curl(upstream, attempts=(self.id,))
+
+    def close(self) -> None:
+        """Close the connections of the sync session."""
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+
+    async def aclose(self) -> None:
+        """Close the connections of the running event loop."""
+        session = self._async_sessions.pop(asyncio.get_running_loop(), None)
+        if session is not None:
+            await session.close()

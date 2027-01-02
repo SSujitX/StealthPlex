@@ -6,7 +6,7 @@ from StealthPlex.engines.curl_cffi.proxy import CurlCffiProxy
 from StealthPlex.engines.seleniumbase.proxy import SeleniumBaseProxy
 from StealthPlex.engines.scrapling.proxy import ScraplingProxy
 from StealthPlex.engines.wreq.proxy import WreqProxy
-from StealthPlex.fallback_client import FallbackClient
+from StealthPlex.fallback_client import AsyncFallbackClient, FallbackClient
 from StealthPlex.types import EngineId
 
 
@@ -50,4 +50,15 @@ def Fetch(
     - ``Fetch(engine=...)`` — bind one upstream library's full API.
     - ``Fetch(fallback=[...])`` — custom engine order.
     """
+    ...
+
+
+def AsyncFetch(
+    *,
+    fallback: list[EngineId] | None = None,
+    proxy: str | None = None,
+    headless: bool | None = None,
+    browser_timeout: float = 90.0,
+) -> AsyncFallbackClient:
+    """Create the async twin of ``Fetch()``: ``page = await AsyncFetch().get(url)``."""
     ...

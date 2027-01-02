@@ -5,7 +5,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from StealthPlex.cookies import cookie_matches, domain_matches, host_of
+from StealthPlex.cookies import cookie_matches, domain_matches, host_of, site_of
 from StealthPlex.identity import Cookie, Identity
 
 PASS_COOKIES = frozenset(
@@ -47,6 +47,12 @@ class Session:
         self._cookies: dict[_Key, Cookie] = {}
         self._passes: list[Pass] = []
         self._browser_only: dict[tuple[str, str | None], float] = {}
+        self._gates: dict[tuple[str, str | None], threading.Lock] = {}
+
+    def gate(self, url: str, proxy: str | None) -> threading.Lock:
+        """Return the lock that lets one browser at a time pass the check of this site."""
+        with self._lock:
+            return self._gates.setdefault((site_of(url), proxy), threading.Lock())
 
     @staticmethod
     def _key(cookie: Cookie, proxy: str | None, identity: Identity | None) -> _Key:

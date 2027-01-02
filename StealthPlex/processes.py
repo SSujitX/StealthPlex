@@ -9,9 +9,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,8 @@ RESULT_PREFIX = "STEALTHPLEX_RESULT "
 # What a browser may take to close and hand over its page after its time is up.
 STOP_TIME = 5.0
 _CREATE_SUSPENDED = 0x4
+# Set by the async client: ends the browser of a task that was cancelled.
+STOP: ContextVar[threading.Event | None] = ContextVar("STOP", default=None)
 
 
 class _WindowsJob:
@@ -122,6 +126,17 @@ def _private_folder() -> Iterator[str]:
             time.sleep(0.2)
 
 
+def _wait(process: subprocess.Popen[bytes], limit: float) -> int:
+    """Wait for the exit code; gives up after limit seconds or when the task is cancelled."""
+    stop, end = STOP.get(), time.monotonic() + limit
+    while stop is not None:
+        with suppress(subprocess.TimeoutExpired):
+            return process.wait(0.1)
+        if stop.is_set() or time.monotonic() >= end:
+            raise subprocess.TimeoutExpired(process.args, limit)
+    return process.wait(limit)
+
+
 def _run(command: list[str], job: bytes, limit: float, **options: Any) -> tuple[bytes, str, str]:
     """Run a command to its end or limit; returns its output, its errors and how it ended."""
     # Files, not pipes: a pipe stays open, and blocks, as long as any process has it.
@@ -142,7 +157,7 @@ def _run(command: list[str], job: bytes, limit: float, **options: Any) -> tuple[
             if held is not None:
                 held.start(process)
             with suppress(subprocess.TimeoutExpired):
-                ended = f"worker failed (exit {process.wait(limit)})"
+                ended = f"worker failed (exit {_wait(process, limit)})"
         finally:
             if held is not None:
                 held.end()
@@ -166,7 +181,10 @@ def run_worker(
     env: dict[str, str] | None = None,
     proxy: str | None = None,
 ) -> dict[str, Any]:
-    """Run one JSON job in a worker process; afterwards nothing of it runs or stays on disk."""
+    """Run one JSON job in a worker process; afterwards nothing of it runs or stays on disk.
+
+    ``env`` holds what the worker needs on top of the environment of this program.
+    """
     secret_proxy = proxy if proxy is not None else job.get("proxy")
     if not isinstance(secret_proxy, str):
         secret_proxy = None
@@ -176,7 +194,7 @@ def run_worker(
         else {"start_new_session": True}
     )
     # Keeps the folder of the worker script out of its import path.
-    child_env = {**(os.environ if env is None else env), "PYTHONSAFEPATH": "1"}
+    child_env = {**os.environ, **(env or {}), "PYTHONSAFEPATH": "1"}
     # The worker runs in another folder, where relative paths would lead nowhere.
     if child_env.get("PYTHONPATH"):
         paths = child_env["PYTHONPATH"].split(os.pathsep)

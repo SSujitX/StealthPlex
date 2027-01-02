@@ -9,16 +9,17 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from StealthPlex import Fetch, fallback, fallback_client
-from StealthPlex.browsers import BROWSER_LOCK
+from StealthPlex import AsyncFetch, Fetch, fallback, router
 from StealthPlex.cookies import cookie_matches, parse_set_cookie
 from StealthPlex.engines import registry
 from StealthPlex.engines.base import HTTP_TIMEOUT, is_importable
 from StealthPlex.engines.registry import create_engine
 from StealthPlex.exceptions import EscalationExhausted, FetchError
+from StealthPlex.fallback_client import FallbackClient
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
 from StealthPlex.response import Response
@@ -80,6 +81,29 @@ def needs_pass(method: str, url: str, options: dict[str, Any]) -> Response:
         return make_response("curl_cffi", 200, f"real {method}", url)
     headers = {"content-type": "text/html", "cf-mitigated": "challenge"}
     return make_response("curl_cffi", 403, CHALLENGE, url, headers=headers)
+
+
+class AsyncInThreads:
+    """Lets every check written for Fetch also run with AsyncFetch."""
+
+    def __init__(self, **settings: Any) -> None:
+        self.client = AsyncFetch(**settings)
+        self._session = self.client._session
+
+    def request(self, method: str, url: str, **options: Any) -> Response:
+        """Send one request in an event loop of its own."""
+        async def send() -> Response:
+            try:
+                return await self.client.request(method, url, **options)
+            finally:
+                for engine in self.client._engines.values():
+                    if hasattr(engine, "aclose"):
+                        await engine.aclose()
+
+        return asyncio.run(send())
+
+    def __getattr__(self, verb: str) -> Callable[..., Response]:
+        return lambda url, **options: self.request(verb.upper(), url, **options)
 
 
 class Engines:
@@ -341,7 +365,7 @@ def test_browsers_share_their_time() -> None:
     browsers = {name: FakeBrowser(name, stuck) for name in names}
     with (
         Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), **browsers),
-        mock.patch.object(fallback_client.time, "monotonic", lambda: now[0]),
+        mock.patch.object(router, "time", SimpleNamespace(monotonic=lambda: now[0])),
     ):
         assert Fetch(browser_timeout=90.0).get(SITE).blocked
         assert [round(seconds) for seconds in given] == [30, 30, 30], given
@@ -361,7 +385,7 @@ def test_no_browser_after_the_time_is_up() -> None:
     first, second = FakeBrowser("seleniumbase", slow), FakeBrowser("scrapling", passes)
     with (
         Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), seleniumbase=first, scrapling=second),
-        mock.patch.object(fallback_client.time, "monotonic", lambda: now[0]),
+        mock.patch.object(router, "time", SimpleNamespace(monotonic=lambda: now[0])),
     ):
         assert Fetch(browser_timeout=90.0).get(SITE).blocked
     assert len(first.calls) == 1 and not second.calls
@@ -386,14 +410,14 @@ def test_pass_found_while_waiting() -> None:
 
     def site(method: str, url: str, options: dict[str, Any]) -> Response:
         if options.get("identity"):
-            held.append(BROWSER_LOCK.locked())
+            held.append(fetch._session.gate(SITE, None).locked())
         return needs_pass(method, url, options)
 
     fast, browser = FakeHttp("curl_cffi", site), FakeBrowser("seleniumbase", passes)
     with Engines(curl_cffi=fast, seleniumbase=browser):
         fetch, results = Fetch(), []
         thread = threading.Thread(target=lambda: results.append(fetch.get(SITE)))
-        with BROWSER_LOCK:
+        with fetch._session.gate(SITE, None):
             thread.start()
             while not fast.calls:
                 time.sleep(0.01)
@@ -849,17 +873,19 @@ def test_inside_asyncio() -> None:
             curl_cffi=FakeHttp("curl_cffi", needs_pass),
             seleniumbase=FakeBrowser("seleniumbase", passes),
         ):
-            return Fetch().get(SITE)
+            return FallbackClient().get(SITE)
 
     assert asyncio.run(main()).text == "real GET"
 
 
 def main() -> None:
     """Run every check in this file."""
-    for name, check in list(globals().items()):
-        if name.startswith("test_") and callable(check):
+    checks = [(name, check) for name, check in globals().items() if name.startswith("test_")]
+    for kind in (Fetch, AsyncInThreads):
+        globals()["Fetch"] = kind
+        for name, check in checks:
             check()
-            print(f"ok {name}")
+            print(f"ok {kind.__name__} {name}")
     print("Client checks passed.")
 
 

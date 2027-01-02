@@ -117,8 +117,8 @@ class SeleniumBaseEngine:
         target = with_params(url, params)
         seconds = timeout or 60.0
         options = _proxy_options(proxy) if proxy is not None else {}
-        with virtual_display() as visible:
-            hidden = headless if headless is not None else not visible
+        with virtual_display() as screen:
+            hidden = headless if headless is not None else not screen.visible
             brave = preferred_browser(headless=hidden)
             if brave:
                 options |= {
@@ -143,6 +143,7 @@ class SeleniumBaseEngine:
                 self._worker_script,
                 job,
                 seconds + self._stop_time,
+                env=screen.env,
                 proxy=proxy,
             )
         if not result.get("ok"):
