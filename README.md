@@ -270,8 +270,8 @@ Measured in January 2027 on GitHub's servers, without a proxy, on three public C
 
 | Server | Browser | Passed | First visit | Later requests |
 |--------|---------|--------|-------------|----------------|
-| Linux, also in Docker | Brave | 18 of 18 | 7 to 13 s | 0.1 to 0.2 s |
-| Windows | Chrome | 6 of 6 | 12 to 21 s | 0.1 to 0.2 s |
+| Linux, also in Docker | Brave | 36 of 36 | 7 to 13 s, once 22 s | 0.1 to 0.2 s |
+| Windows | Chrome | 24 of 24 | 8 to 21 s, once 46 s | 0.1 to 0.2 s |
 | Linux | Chrome, Edge, Firefox or Camoucat | none | - | - |
 
 So on a Linux server install Brave and `Xvfb`, a screen in memory. StealthPlex finds both by itself:
