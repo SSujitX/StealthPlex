@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest import mock
 
-from StealthPlex import Fetch, fallback_client
+from StealthPlex import Fetch, fallback, fallback_client
 from StealthPlex.browsers import BROWSER_LOCK
 from StealthPlex.cookies import cookie_matches, parse_set_cookie
 from StealthPlex.engines import registry
@@ -540,6 +540,35 @@ def test_dropping_a_pass_keeps_others() -> None:
     assert session.pass_for(other, None), "every pass cookie counts where it is valid"
     session.drop_pass(session.pass_for(shop, None), shop)
     assert not session.all_cookies(None, CHROME) and not session.all_cookies()
+
+
+def test_browsers_with_one_user_agent() -> None:
+    """Brave and Chrome share a user agent, but a pass belongs to one of them only."""
+    brave = Identity(CHROME.user_agent, {"sec-ch-ua": '"Brave";v="159"'})
+    session = Session()
+    session.remember_pass(SITE, brave, None, cookies=[CLEARANCE])
+    assert session.all_cookies(None, brave) == (CLEARANCE,)
+    assert not session.all_cookies(None, CHROME)
+    session.store([CLEARANCE], None, CHROME)
+    session.drop_pass(session.pass_for(SITE, None), SITE)
+    assert not session.all_cookies(None, brave)
+    assert session.all_cookies(None, CHROME) == (CLEARANCE,)
+
+
+def test_order_follows_headless() -> None:
+    """The engine order knows if this client or this request asks for a hidden browser."""
+    seen: list[bool | None] = []
+
+    def order(headless: bool | None) -> tuple[str, ...]:
+        seen.append(headless)
+        return ("curl_cffi",)
+
+    plain = FakeHttp("curl_cffi", lambda method, url, _: make_response("curl_cffi", 200, "", url))
+    with Engines(curl_cffi=plain), mock.patch.object(fallback, "default_order", order):
+        Fetch().get(SITE)
+        Fetch(headless=True).get(SITE)
+        Fetch(headless=True).get(SITE, headless=False)
+    assert seen == [None, True, False]
 
 
 def test_saved_cookies() -> None:

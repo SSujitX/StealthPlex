@@ -24,6 +24,11 @@ class Identity:
     headers: dict[str, str] = field(default_factory=dict)
 
     @property
+    def key(self) -> tuple[str, ...]:
+        """Return all that tells browsers apart; Brave and Chrome share one user agent."""
+        return (self.user_agent, *(f"{k}: {v}" for k, v in sorted(self.headers.items())))
+
+    @property
     def family(self) -> str:
         """Return "firefox" or "chrome", used to pick the matching TLS profile."""
         return "firefox" if "firefox/" in self.user_agent.lower() else "chrome"

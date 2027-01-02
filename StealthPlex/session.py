@@ -15,8 +15,8 @@ PASS_COOKIES = frozenset(
 EXIT_COOKIES = PASS_COOKIES | {"__cf_bm"}
 _BROWSER_ONLY_SECONDS = 1800.0
 
-# proxy and user agent (both None for normal cookies), domain, path, name
-_Key = tuple[str | None, str | None, str, str, str]
+# proxy and browser (both None for normal cookies), domain, path, name
+_Key = tuple[str | None, tuple[str, ...] | None, str, str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +51,10 @@ class Session:
     @staticmethod
     def _key(cookie: Cookie, proxy: str | None, identity: Identity | None) -> _Key:
         """Return where a cookie is kept; passes are kept apart per proxy and identity."""
-        agent = identity.user_agent if identity else None
+        browser = identity.key if identity else None
         if cookie.name.lower() not in EXIT_COOKIES:
-            proxy = agent = None
-        return (proxy, agent, cookie.domain, cookie.path, cookie.name)
+            proxy = browser = None
+        return (proxy, browser, cookie.domain, cookie.path, cookie.name)
 
     def store(
         self, cookies: Iterable[Cookie], proxy: str | None = None, identity: Identity | None = None
@@ -130,16 +130,15 @@ class Session:
                 or not any(p.covers(u, refused.proxy) for u in urls)
             ]
             for key, cookie in list(self._cookies.items()):
-                proxy, agent = key[:2]
-                if (proxy, agent) != (refused.proxy, refused.identity.user_agent):
+                if key[:2] != (refused.proxy, refused.identity.key):
                     continue
                 theirs = any(
                     domain_matches(host_of(u), cookie.domain, host_only=cookie.host_only)
                     for u in urls
                 )
                 kept = any(
-                    p.proxy == proxy
-                    and p.identity.user_agent == agent
+                    p.proxy == refused.proxy
+                    and p.identity == refused.identity
                     and p.covers_host(cookie.domain)
                     for p in self._passes
                 )
