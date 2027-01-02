@@ -12,4 +12,4 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv venv --python 3.13 && uv pip install .
       - run: curl -s https://ipinfo.io/org
-      - run: uv run --no-sync python lab/shields.py
+      - run: uv run --no-sync python lab/smart.py
