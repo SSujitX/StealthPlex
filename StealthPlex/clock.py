@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import threading
 import time
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
+
+from StealthPlex.processes import STOP
 
 log = logging.getLogger("StealthPlex")
 
@@ -20,6 +23,8 @@ _WHERE_URLS = (
 _ZONE_RE = re.compile(r'"timezone"\s*:\s*"([A-Za-z]+(?:/[A-Za-z_-]+)+)"')
 _COUNTRY_RE = re.compile(r"(?m)^loc=([A-Z]{2})\s*$")
 _WHERE_SECONDS = 4.0
+# A rotating proxy brings a new address, and a new entry, with every request.
+_MOST_KNOWN = 200
 # The address behind a proxy may change.
 _ASK_AGAIN = 600.0
 _UTC_NAMES = frozenset({"UTC", "Etc/UTC", "UCT", "Universal", "Zulu", "Coordinated Universal Time"})
@@ -58,7 +63,7 @@ _ZONES = dict(
 _known: dict[str | None, tuple[float, str | None]] = {}
 
 
-def browser_zone(proxy: str | None = None) -> str | None:
+def browser_zone(proxy: str | None = None, seconds: float = 60.0) -> str | None:
     """Return the time zone for a browser, or None when the computer's own one fits.
 
     A computer that is set to UTC is taken for a server. With a proxy the zone has to fit the
@@ -69,7 +74,7 @@ def browser_zone(proxy: str | None = None) -> str | None:
     is_server = time.tzname[0] in _UTC_NAMES
     if not proxy and not is_server:
         return None
-    zone = _zone_of_address(proxy)
+    zone = _zone_of_address(proxy, min(seconds / 4, 2 * _WHERE_SECONDS))
     if is_server:
         return zone or _ZONES["US"]
     return zone if zone and not _is_same_time(zone) else None
@@ -85,11 +90,23 @@ def _is_same_time(zone: str) -> bool:
     return there is not None and there.total_seconds() == time.localtime(now).tm_gmtoff
 
 
-def _zone_of_address(proxy: str | None) -> str | None:
-    """Return the time zone of the address that sites see; None when nobody answers."""
+def _zone_of_address(proxy: str | None, seconds: float) -> str | None:
+    """Return the time zone of the address that sites see; None when nobody answers in time."""
     until, zone = _known.get(proxy, (0.0, None))
     if until > time.monotonic():
         return zone
+    found: list[str | None] = []
+    # A thread of its own: the caller may run out of time, or be cancelled.
+    asking = threading.Thread(target=lambda: found.append(_find_zone(proxy)), daemon=True)
+    asking.start()
+    stop, end = STOP.get(), time.monotonic() + seconds
+    while asking.is_alive() and time.monotonic() < end and not (stop and stop.is_set()):
+        asking.join(0.05)
+    return found[0] if found else None
+
+
+def _find_zone(proxy: str | None) -> str | None:
+    """Ask for the time zone of the address, and keep the answer for a while."""
     zone = None
     for url in _WHERE_URLS:
         try:
@@ -104,6 +121,8 @@ def _zone_of_address(proxy: str | None) -> str | None:
             zone = _ZONES.get(found.group(1))
         if zone:
             break
+    if len(_known) >= _MOST_KNOWN:
+        _known.clear()
     _known[proxy] = (time.monotonic() + _ASK_AGAIN, zone)
     return zone
 

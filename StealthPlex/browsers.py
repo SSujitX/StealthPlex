@@ -187,10 +187,14 @@ def virtual_display() -> Iterator[Screen]:
 
 @contextmanager
 def open_window(
-    headless: bool | None, proxy: str | None = None, *, chrome_first: bool = False
+    headless: bool | None,
+    proxy: str | None = None,
+    seconds: float = 60.0,
+    *,
+    chrome_first: bool = False,
 ) -> Iterator[Window]:
     """Pick Brave or Chrome and give it what it needs to open a window on this machine."""
-    zone = browser_zone(proxy)
+    zone = browser_zone(proxy, seconds)
     env = {"TZ": zone} if zone else {}
     use_chrome = chrome_first and has_chrome()
     brave = None if use_chrome else preferred_browser(headless=bool(headless))

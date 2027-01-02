@@ -185,6 +185,9 @@ def run_worker(
 
     ``env`` holds what the worker needs on top of the environment of this program.
     """
+    stop = STOP.get()
+    if stop is not None and stop.is_set():
+        raise FetchError(f"{engine} was cancelled before it started")
     secret_proxy = proxy if proxy is not None else job.get("proxy")
     if not isinstance(secret_proxy, str):
         secret_proxy = None

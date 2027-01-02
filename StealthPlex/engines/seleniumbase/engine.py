@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -113,9 +114,10 @@ class SeleniumBaseEngine:
                 f"seleniumbase is browser-based; {method.upper()} not supported"
             )
         target = with_params(url, params)
-        seconds = timeout or 60.0
+        end = time.monotonic() + (timeout or 60.0)
         options = _proxy_options(proxy) if proxy is not None else {}
-        with open_window(headless, proxy) as window:
+        with open_window(headless, proxy, timeout or 60.0) as window:
+            seconds = max(1.0, end - time.monotonic())
             options["browser_args"] = [*options.get("browser_args", ()), *window.args]
             # Without this, SeleniumBase adds --test-type when there is a proxy.
             options["no_tt"] = True

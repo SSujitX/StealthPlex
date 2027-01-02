@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -146,11 +147,12 @@ class ScraplingEngine:
         if not self._custom_worker and not self.installed():
             raise EngineUnavailable(self.id, "run: pip install --upgrade StealthPlex")
         target = with_params(url, params)
-        seconds = timeout or 60.0
+        end = time.monotonic() + (timeout or 60.0)
         solve = solve_captcha and solve_cloudflare
         python = self._python_executable or sys.executable
         # Scrapling drives Brave, but Cloudflare has never let it through with that browser.
-        with open_window(headless, proxy, chrome_first=True) as window:
+        with open_window(headless, proxy, timeout or 60.0, chrome_first=True) as window:
+            seconds = max(1.0, end - time.monotonic())
             brave = window.brave
             cookie_list = cookies_for(cookie_list, identity, brave=bool(brave))
             job: dict[str, Any] = {
