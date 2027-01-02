@@ -13,6 +13,22 @@ _FILLERS = " (:-./);=?_"
 _FILLER_VERSIONS = ("8", "99", "24")
 _MAC = ("macOS", "Macintosh; Intel Mac OS X 10_15_7")
 _WINDOWS = ("Windows", "Windows NT 10.0; Win64; x64")
+# What Chrome sends with every request.
+_ALWAYS = {"Accept-Encoding": "gzip, deflate, br, zstd", "Accept-Language": "en-US,en;q=0.9"}
+# The order of Chrome's headers, measured; "*" are those that only this request has.
+_END = (
+    "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User", "Sec-Fetch-Dest", "Referer",
+    "Accept-Encoding", "Accept-Language", "Cookie", "Priority",
+)
+_PAGE_ORDER = (
+    "Host", "Connection", "Content-Length", "Cache-Control", "sec-ch-ua", "sec-ch-ua-mobile",
+    "sec-ch-ua-platform", "Upgrade-Insecure-Requests", "*", "Content-Type", "User-Agent",
+    "Origin", "Accept", *_END,
+)
+_API_ORDER = (
+    "Host", "Connection", "Content-Length", "sec-ch-ua-platform", "*", "User-Agent", "sec-ch-ua",
+    "Content-Type", "sec-ch-ua-mobile", "Accept", "Origin", *_END,
+)
 
 
 def brands(version: int) -> str:
@@ -53,3 +69,21 @@ def as_chrome(headers: dict[str, str | None] | None) -> dict[str, str | None]:
         "Accept": page_accept(CHROME_VERSION),
     }
     return {name: value for name, value in added.items() if name.lower() not in given} | own
+
+
+def header_order(headers: dict[str, str | None] | None) -> list[str]:
+    """Return the names of all headers in the order of Chrome, which differs for pages and APIs."""
+    given = {name.lower(): (name, value) for name, value in (headers or {}).items()}
+    is_api = given.get("sec-fetch-dest", ("", ""))[1] == "empty"
+    order = _API_ORDER if is_api else _PAGE_ORDER
+    usual = {name.lower() for name in order}
+    place = order.index("*")
+    own = [name for low, (name, _value) in given.items() if low not in usual]
+    return [*order[:place], *own, *order[place + 1 :]]
+
+
+def whole_request(headers: dict[str, str | None]) -> dict[str, str]:
+    """Return the headers with what Chrome always sends, and without those to be left out."""
+    given = {name.lower() for name in headers}
+    added = {name: value for name, value in _ALWAYS.items() if name.lower() not in given}
+    return {name: value for name, value in (added | headers).items() if value is not None}
