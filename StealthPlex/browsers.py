@@ -181,9 +181,10 @@ def virtual_display() -> Iterator[Screen]:
 
 
 @contextmanager
-def open_window(headless: bool | None) -> Iterator[Window]:
+def open_window(headless: bool | None, *, chrome_first: bool = False) -> Iterator[Window]:
     """Pick Brave or Chrome and give it what it needs to open a window on this machine."""
-    brave = preferred_browser(headless=bool(headless))
+    use_chrome = chrome_first and has_chrome()
+    brave = None if use_chrome else preferred_browser(headless=bool(headless))
     if headless or not without_display():
         yield Window(bool(headless), brave)
     elif brave:

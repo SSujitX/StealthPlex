@@ -149,7 +149,8 @@ class ScraplingEngine:
         seconds = timeout or 60.0
         solve = solve_captcha and solve_cloudflare
         python = self._python_executable or sys.executable
-        with open_window(headless) as window:
+        # Scrapling drives Brave, but Cloudflare has never let it through with that browser.
+        with open_window(headless, chrome_first=True) as window:
             brave = window.brave
             cookie_list = cookies_for(cookie_list, identity, brave=bool(brave))
             job: dict[str, Any] = {

@@ -10,7 +10,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from contextlib import nullcontext, suppress
 from pathlib import Path
@@ -813,17 +812,19 @@ def test_browser_waits_for_checks_of_other_companies() -> None:
 
 
 def test_scrapling_starts_the_preferred_browser() -> None:
-    """Scrapling opens Brave where Cloudflare refuses Chrome, and the browser there is."""
+    """Scrapling opens Chrome, Brave only without one, and else its own Chromium."""
     with tempfile.TemporaryDirectory() as tmp:
         worker = _write_script(Path(tmp), "fake_scrapling.py", _FAKE_SCRAPLING_WORKER)
         engine = ScraplingEngine(worker_script=worker, python_executable=sys.executable)
         for brave, chrome, expected in (
-            ("/opt/brave", True, ("/opt/brave", False)),
+            ("/opt/brave", True, (None, True)),
+            ("/opt/brave", False, ("/opt/brave", False)),
             (None, True, (None, True)),
             (None, False, (None, False)),
         ):
             with (
                 mock.patch.object(browsers, "preferred_browser", return_value=brave),
+                mock.patch.object(browsers, "has_chrome", return_value=chrome),
                 mock.patch.object(scrapling_engine, "has_chrome", return_value=chrome),
             ):
                 seen = json.loads(engine.request("GET", "https://a.test/", timeout=20.0).text)

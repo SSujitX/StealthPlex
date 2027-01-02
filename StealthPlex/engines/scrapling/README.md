@@ -113,7 +113,8 @@ spider.start()
 In `Fetch()`, `scrapling` is the second browser. It runs when a site asks for a browser and
 `seleniumbase` is missing or did not pass the challenge. It solves Cloudflare by default
 (pass `solve_cloudflare=False` to skip), and the pass it earns is reused by the fast HTTP
-engines. On Linux it opens the same Brave as `seleniumbase`, elsewhere Chrome.
+engines. It needs Chrome: Cloudflare has not let it through with Brave, so `Fetch()` leaves it
+out on Linux servers and on computers without Chrome.
 
 Here Scrapling runs in its own process with a time limit, so a page that never finishes
 loading cannot hang your program and no browser stays behind. `Response.handle` is therefore
