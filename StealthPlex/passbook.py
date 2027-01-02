@@ -8,13 +8,13 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Iterable
-from contextlib import suppress
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from StealthPlex.home import stealthplex_home
+from StealthPlex.home import file_lock, stealthplex_home
 from StealthPlex.identity import Cookie, Identity
 
 # Cookies without an end, and those of sites that set a very late one, are tried this long.
@@ -22,16 +22,29 @@ _LONGEST = 24 * 3600.0
 _MOST_SITES = 500
 _MOST_PER_SITE = 20
 _FORMAT = 2
-_FILE_LOCK = threading.Lock()
+_READ_LOCK = threading.Lock()
+# Seconds to wait for another program that writes; a pass is not worth more.
+_LONGEST_WAIT = 2.0
 # The file as it was read last, and by what to see that it has changed since.
 _LAST_READ: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = {}
 
 Places = set[tuple[str, bool]]
+_T = TypeVar("_T")
 
 
 def _places(entry: dict[str, Any]) -> Places:
     """Return the domains a saved pass counts for."""
     return {(cookie["domain"], cookie["host_only"]) for cookie in entry["cookies"]}
+
+
+def _when_free(action: Callable[[], _T]) -> _T:
+    """Do something with the file; Windows refuses for a moment while another program has it."""
+    for pause in (0.01, 0.03, 0.1):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(pause)
+    return action()
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,12 +70,30 @@ class Passbook:
 
     def _read(self) -> dict[str, Any]:
         """Return the content of the file; an empty book when it is missing or broken."""
-        with suppress(OSError, ValueError, KeyError, TypeError):
-            book = json.loads(self._path.read_text(encoding="utf-8"))
+        try:
+            content = _when_free(self._path.read_bytes)
+        except FileNotFoundError:
+            return self._empty()
+        with suppress(ValueError, KeyError, TypeError):
+            book = json.loads(content)
             known = book["format"] == _FORMAT and isinstance(book["salt"], str)
             if known and isinstance(book["passes"], dict):
                 return book
         return self._empty()
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """Keep other threads and programs from changing the file meanwhile."""
+        end = time.monotonic() + _LONGEST_WAIT
+
+        def wait() -> None:
+            if time.monotonic() > end:
+                raise TimeoutError("another program keeps the saved passes locked")
+            time.sleep(0.005)
+
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._path.with_name(f"{self._path.name}.lock"), wait):
+            yield
 
     def _look(self) -> dict[str, Any]:
         """Return the content of the file for reading only; parse it again only if it changed."""
@@ -84,10 +115,9 @@ class Passbook:
         book["passes"] = {key: fresh[key] for key in newest}
         new = self._path.with_name(f"{self._path.name}.{os.getpid()}.{secrets.token_hex(4)}")
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
             with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
                 json.dump(book, file)
-            os.replace(new, self._path)
+            _when_free(lambda: os.replace(new, self._path))
         finally:
             with suppress(OSError):
                 new.unlink()
@@ -117,7 +147,7 @@ class Passbook:
             "engine": engine,
             "cookies": kept,
         }
-        with _FILE_LOCK, suppress(OSError):
+        with suppress(OSError), self._alone():
             # A book somebody has damaged must not stop new passes from being saved.
             for book in (self._read(), self._empty()):
                 with suppress(ValueError, KeyError, TypeError, AttributeError):
@@ -137,7 +167,7 @@ class Passbook:
 
     def load(self, site: str, proxy: str | None) -> tuple[SavedPass, ...]:
         """Return the passes of a site that were earned with the same proxy."""
-        with _FILE_LOCK, suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        with _READ_LOCK, suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             book = self._look()
             return tuple(
                 SavedPass(
@@ -152,7 +182,8 @@ class Passbook:
 
     def drop(self, site: str, proxy: str | None, places: Places) -> None:
         """Forget the passes for these domains, which the site no longer takes."""
-        with _FILE_LOCK, suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        broken = (OSError, ValueError, KeyError, TypeError, AttributeError)
+        with suppress(*broken), self._alone():
             book = self._read()
             if self._remove(book, self._key(book, site, proxy), places):
                 self._write(book)

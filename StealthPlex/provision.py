@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 from StealthPlex.browsers import has_chrome, installed_brave
 from StealthPlex.engines.camoucat.engine import parse_version_tuple
 from StealthPlex.exceptions import BrowserUnavailable, FetchError, StealthPlexError
-from StealthPlex.home import stealthplex_home
+from StealthPlex.home import file_lock, stealthplex_home
 from StealthPlex.processes import STOP
 from StealthPlex.progress import Messages
 
@@ -71,8 +71,6 @@ _CHECKED: dict[tuple[Path, bool], tuple[float, str | None]] = {}
 _CHECK_AGAIN_AFTER = 24 * 60 * 60.0
 _TRY_AGAIN_AFTER = 10 * 60.0
 _SETUP_LOCK = threading.Lock()
-_THREAD_LOCKS_GUARD = threading.Lock()
-_THREAD_LOCKS: dict[Path, threading.Lock] = {}
 
 _FONT_EXTENSIONS = frozenset({".ttf", ".otf", ".ttc", ".pfb", ".pcf", ".gz"})
 _FONT_DIRS = (Path("/usr/share/fonts"), Path("/usr/local/share/fonts"))
@@ -482,68 +480,16 @@ def find_managed_brave() -> str | None:
     return str(copies[0].program) if copies else None
 
 
-def _thread_lock_for(path: Path) -> threading.Lock:
-    """Return a process-local threading lock for a resolved lockfile path."""
-    key = path.resolve(strict=False)
-    with _THREAD_LOCKS_GUARD:
-        lock = _THREAD_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _THREAD_LOCKS[key] = lock
-        return lock
-
-
 @contextmanager
 def _install_lock(browsers_dir: Path) -> Iterator[None]:
-    """Serialize installs across threads and processes with an OS kernel file lock."""
+    """Let one process at a time install; a cancelled request stops waiting."""
+    def wait() -> None:
+        _stop_if_cancelled()
+        time.sleep(0.05)
+
     browsers_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = browsers_dir / LOCK_FILENAME
-    tlock = _thread_lock_for(lock_path)
-    with tlock:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-        locked = False
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-
-                if os.fstat(fd).st_size == 0:
-                    os.write(fd, b"\0")
-                while True:
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    try:
-                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                        locked = True
-                        break
-                    except OSError:
-                        _stop_if_cancelled()
-                        time.sleep(0.05)
-            else:
-                import fcntl
-
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        locked = True
-                        break
-                    except BlockingIOError:
-                        _stop_if_cancelled()
-                        time.sleep(0.05)
-            yield
-        finally:
-            if locked:
-                if sys.platform == "win32":
-                    import msvcrt
-
-                    with suppress(OSError):
-                        os.lseek(fd, 0, os.SEEK_SET)
-                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    with suppress(OSError):
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-            with suppress(OSError):
-                os.close(fd)
+    with file_lock(browsers_dir / LOCK_FILENAME, wait):
+        yield
 
 
 def _http_opener(*, follow_redirects: bool = True) -> urllib.request.OpenerDirector:
@@ -741,8 +687,15 @@ def _download_with_resume(
         if attempt <= max_attempts:
             time.sleep(min(0.5 * attempt, timeout / 4))
 
+    def _check_time() -> None:
+        """Raise when nobody waits for the download any more, or it takes for ever."""
+        _stop_if_cancelled()
+        if time.monotonic() > give_up:
+            raise FetchError(f"the download from {host} is too slow")
+
     def _open_attempt(offset: int) -> tuple[Any, str, int, int | None]:
         """Open one HTTP stream starting at offset when resuming."""
+        _check_time()
         extra = {"Range": f"bytes={offset}-"} if offset > 0 else None
         resp = opener.open(_make_request(url, extra_headers=extra), timeout=timeout)
         status = getattr(resp, "status", None) or resp.getcode()
@@ -803,9 +756,7 @@ def _download_with_resume(
                         chunk = resp.read(CHUNK_SIZE)
                         if not chunk:
                             break
-                        _stop_if_cancelled()
-                        if time.monotonic() > give_up:
-                            raise FetchError(f"the download from {host} is too slow")
+                        _check_time()
                         fh.write(chunk)
                         written += len(chunk)
                         if written > reported_bytes:
@@ -890,6 +841,7 @@ def _unpack_zip(zip_path: Path, dest_dir: Path, program_relpath: str) -> None:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=_INSTALL_LIMIT,
             )
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout or "").strip()
@@ -989,8 +941,9 @@ def _is_copy_running(copy: _ManagedCopy) -> bool:
         kernel32.CloseHandle(handle)
         return False
 
+    # A command line shows the path as it was typed, maybe through a link.
+    folders = tuple(f"{folder}/" for folder in {copy.directory, copy.directory.resolve()})
     if sys.platform.startswith("linux"):
-        prefix = str(copy.directory.resolve())
         proc_dir = Path("/proc")
         if not proc_dir.is_dir():
             return False
@@ -1005,12 +958,11 @@ def _is_copy_running(copy: _ManagedCopy) -> bool:
                         # Only the command line of another user's process is readable.
                         line = Path(entry.path, "cmdline").read_bytes()
                         exe = line.partition(b"\0")[0].decode("utf-8", errors="replace")
-                    if exe == prefix or exe.startswith(prefix + "/"):
+                    if exe.startswith(folders):
                         return True
         return False
 
     if sys.platform == "darwin":
-        prefix = str(copy.directory.resolve())
         try:
             proc = subprocess.run(
                 ["ps", "-axww", "-o", "command="],
@@ -1021,7 +973,8 @@ def _is_copy_running(copy: _ManagedCopy) -> bool:
             )
         except (OSError, subprocess.SubprocessError):
             return True
-        return f"{prefix}/" in proc.stdout
+        # Without an answer the copy stays: deleting a running browser would be worse.
+        return proc.returncode != 0 or any(folder in proc.stdout for folder in folders)
     return False
 
 

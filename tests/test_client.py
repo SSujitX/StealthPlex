@@ -7,6 +7,7 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -826,6 +827,124 @@ def test_saved_passes_fit_their_site() -> None:
         assert not later(one) and later(two), "only the refused pass is gone"
 
 
+def test_saved_pass_is_refused_as_a_whole() -> None:
+    """A refused pass is gone with the cookies of all its domains, in whatever order they came."""
+    url, host = "https://a.example.com/", "a.example.com"
+    cookies = [Cookie("datadome", "1", host, host_only=True), CLEARANCE]
+    with tempfile.TemporaryDirectory() as tmp:
+        book = Passbook(Path(tmp) / "passes.json")
+        Session(book).remember_pass(url, CHROME, None, None, cookies)
+        ticks = iter(range(1000))
+        with mock.patch("StealthPlex.session.time.monotonic", lambda: float(next(ticks))):
+            session = Session(book)
+            session.drop_pass(session.pass_for(url, None), url)
+            assert session.pass_for(url, None) is None
+        assert not session.all_cookies(None, CHROME)
+
+
+def test_saved_pass_is_never_newer() -> None:
+    """What a redirect has just earned beats a pass that an earlier run had saved."""
+    landed = "https://target.test/page"
+    with tempfile.TemporaryDirectory() as tmp:
+        book = Passbook(Path(tmp) / "passes.json")
+        old = [Cookie("datadome", "1", "target.test", host_only=True)]
+        Session(book).remember_pass(landed, CHROME, None, None, old)
+        session = Session(book)
+        session.remember_pass("https://short.test/go", FIREFOX, None, landed)
+        assert session.pass_for(landed, None).identity == FIREFOX
+
+
+def test_pass_is_saved_before_others_may_drop_it() -> None:
+    """While a pass is written down, no other request can take it for the refused one."""
+    free: list[bool] = []
+
+    class _Book(Passbook):
+        def save(self, *_: Any) -> None:
+            """Note if another thread could change the passes now."""
+            def look() -> None:
+                free.append(lock.acquire(blocking=False))
+                if free[-1]:
+                    lock.release()
+
+            other = threading.Thread(target=look)
+            other.start()
+            other.join()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        session = Session(_Book(Path(tmp) / "passes.json"))
+        lock = session._lock
+        session.remember_pass(SITE, CHROME, None, None, [CLEARANCE])
+    assert free == [False], free
+
+
+def test_programs_share_the_saved_passes() -> None:
+    """Passes that two programs save at the same time are all there afterwards."""
+    program = (
+        "import sys; from pathlib import Path; from StealthPlex.passbook import Passbook\n"
+        "from StealthPlex.identity import Cookie, Identity\n"
+        "book = Passbook(Path(sys.argv[1])); print('ready', flush=True); input()\n"
+        "for n in range(15):\n"
+        "    site = f'{sys.argv[2]}{n}.test'\n"
+        "    proof = [Cookie('datadome', '1', site)]\n"
+        "    book.save(site, 'http://h:1', Identity('A', {}), None, proof)\n"
+    )
+    root = str(Path(__file__).resolve().parents[1])
+    env = dict(os.environ, PYTHONPATH=root, PYTHONDONTWRITEBYTECODE="1")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "passes.json"
+        programs = [
+            subprocess.Popen(
+                [sys.executable, "-c", program, str(path), name], env=env, text=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            )
+            for name in "ab"
+        ]
+        for one in programs:
+            assert one.stdout.readline().strip() == "ready"
+        for one in programs:
+            one.stdin.write("\n")
+            one.stdin.flush()
+        for one in programs:
+            one.communicate(timeout=60)
+            assert one.returncode == 0
+        book = Passbook(path)
+        missing = [
+            f"{name}{n}" for name in "ab" for n in range(15)
+            if not book.load(f"{name}{n}.test", "http://h:1")
+        ]
+        assert not missing, missing
+
+
+def test_passbook_is_read_again_after_a_failure() -> None:
+    """A file that could not be opened for a moment is neither forgotten nor overwritten."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "passes.json"
+        book = Passbook(path)
+        book.save("a.test", None, CHROME, None, [Cookie("datadome", "1", "a.test")])
+        refused = mock.patch.object(Path, "read_bytes", side_effect=PermissionError("in use"))
+        with refused, mock.patch("StealthPlex.passbook.time.sleep"):
+            assert not book.load("a.test", None)
+            book.save("b.test", None, CHROME, None, [Cookie("datadome", "1", "b.test")])
+        assert book.load("a.test", None) and not book.load("b.test", None)
+
+
+def test_next_http_engine_takes_over() -> None:
+    """When the fast engine breaks after the check is passed, the next one sends the form."""
+    answers = iter([True])
+
+    def breaks(method: str, url: str, options: dict[str, Any]) -> Response:
+        if next(answers, False):
+            return needs_pass(method, url, {"cookie_list": ()})
+        raise OSError("is_connect error: broken")
+
+    first, second = FakeHttp("curl_cffi", breaks), FakeHttp("wreq", needs_pass)
+    with Engines(curl_cffi=first, wreq=second, seleniumbase=FakeBrowser("seleniumbase", passes)):
+        order = ["curl_cffi", "wreq", "seleniumbase"]
+        answer = Fetch(fallback=order).request("POST", SITE, data={"a": "1"})
+    assert answer.text == "real POST" and answer.engine == "curl_cffi"
+    assert len(second.calls) == 1 and len(first.calls) == 3, (len(first.calls), len(second.calls))
+
+
 def test_saved_cookies() -> None:
     """Expired cookies are not sent, and a cookie given for one request wins."""
     fast = FakeHttp("curl_cffi", lambda method, url, _: make_response("curl_cffi", 200, "", url))
@@ -930,6 +1049,9 @@ def test_proxy_password_stays_secret() -> None:
         ("http://h:1", "failed http://h:1", "failed http://h:1"),
         ("http://al:s3cr3t@h:1/a@b", "failed http://al:s3cr3t@h:1", "failed http://***:***@h:1"),
         ("http://al:s3/cr@h:1", "failed http://al:s3/cr@h:1", "failed http://***:***@h:1"),
+        ("http://al:s3/cr@h:1/x@y", "failed http://al:s3/cr@h:1", "failed http://***:***@h:1"),
+        ("http://al:s3cr3t@h:1?u=a@b", "failed http://al:s3cr3t@h:1", "failed http://***:***@h:1"),
+        ("http://al:a@b@h:1", "a tab, al:a@b@h:1", "*** tab, ***:***@h:1"),
     ):
         assert redact(text, proxy) == clean, (proxy, redact(text, proxy))
 

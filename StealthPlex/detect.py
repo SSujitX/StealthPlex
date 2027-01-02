@@ -61,7 +61,8 @@ _DD_VAR_RE = re.compile(r"\bvar\s+dd\s*=")
 _AKAMAI_REF_RE = re.compile(
     r"\breference\b\s*:?\s*(?:&#32;\s*)?(?:#|&#35;)\s*[0-9a-f]+(?:\.|&#46;)[0-9a-f]+"
 )
-_IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource")
+_AKAMAI_CHECK_RE = re.compile(r"""<\w+[^>]*\bid=["']sec-if-cpt-container["']""")
+_IMPERVA_FRAME_RE = re.compile(r"<iframe[^>]*_incapsula_resource([^>]*)")
 _KASADA_SCRIPT_RE = re.compile(r"<script[^>]*/ips\.js\b")
 _GOOGLE_RE = re.compile(r"https?://[\w.-]*\bgoogle(?:\.[a-z]{2,3}){1,2}/(sorry/|search\b)")
 
@@ -115,9 +116,7 @@ def detect_block(response: Response) -> Block | None:
 
     if status < 400 and fast:
         # Some checks come with a success status, as a tiny page.
-        if _IMPERVA_FRAME_RE.search(low):
-            return Block("imperva", "challenge", retry_after=retry_after)
-        return _script_check(low, retry_after)
+        return _imperva_frame(low, retry_after) or _script_check(low, status, retry_after)
     if scan and (status >= 400 or len(raw) <= _SMALL_PAGE):
         block = _cloudflare_body_block(low, status, headers, retry_after)
         if block is None:
@@ -126,6 +125,8 @@ def detect_block(response: Response) -> Block | None:
             return block
     elif scan and _is_open_challenge(low):
         return _challenge_block(low, retry_after)
+    elif scan and (check := _script_check(low, status, retry_after)):
+        return check
     elif scan and _is_open_captcha(low):
         return _vendor_body_block(low, status, retry_after)
 
@@ -315,13 +316,15 @@ def _cf_code_allowed(low: str, status: int, headers: dict[str, str]) -> bool:
     return len(low) <= 2000 and bool(_CF_SHORT_ERROR_RE.fullmatch(_visible_text(low)))
 
 
-def _script_check(low: str, retry_after: float | None) -> Block | None:
+def _script_check(low: str, status: int, retry_after: float | None) -> Block | None:
     """Detect the pages of AWS, Akamai, Imperva and Kasada that only run their script."""
-    if "awswafintegration" in low and "challenge-container" in low:
+    # AWS offers the same parts for the site's own forms, on pages of any size.
+    alone = status >= 400 or len(low) <= _SMALL_PAGE
+    if alone and "awswafintegration" in low and "challenge-container" in low:
         return Block("aws_waf", "challenge", retry_after=retry_after)
-    if "awswafcaptcha" in low and "captcha-container" in low:
+    if alone and "awswafcaptcha" in low and "captcha-container" in low:
         return Block("aws_waf", "captcha", retry_after=retry_after)
-    if 'id="sec-if-cpt-container"' in low or "/_sec/verify?provider=interstitial" in low:
+    if _AKAMAI_CHECK_RE.search(low) or "/_sec/verify?provider=interstitial" in low:
         return Block("akamai", "challenge", retry_after=retry_after)
     if "pardon our interruption" in (_title_text(low) or ""):
         return Block("imperva", "challenge", retry_after=retry_after)
@@ -330,16 +333,26 @@ def _script_check(low: str, retry_after: float | None) -> Block | None:
     return None
 
 
+def _imperva_frame(low: str, retry_after: float | None) -> Block | None:
+    """Detect Imperva's check in a frame; its "Error 15" there is a refusal, not a check."""
+    frame = _IMPERVA_FRAME_RE.search(low)
+    if frame is None:
+        return None
+    kind: BlockKind = "denied" if "edet=15" in frame.group(1) else "challenge"
+    return Block("imperva", kind, retry_after=retry_after)
+
+
 def _vendor_body_block(low: str, status: int, retry_after: float | None) -> Block | None:
     """Detect non-Cloudflare bot vendors in the lowered body."""
-    check = _script_check(low, retry_after) if len(low) <= _SMALL_PAGE else None
+    check = _script_check(low, status, retry_after)
     if check is not None:
         return check
     if "geo.captcha-delivery.com" in low and _DD_VAR_RE.search(low):
         return Block("datadome", "captcha", retry_after=retry_after)
     # Imperva puts its script on normal pages too; its check is a frame or nothing but the script.
-    bare = status == 403 and "_incapsula_resource" in low and not _visible_text(low)
-    if bare or _IMPERVA_FRAME_RE.search(low):
+    if frame := _imperva_frame(low, retry_after):
+        return frame
+    if status == 403 and "_incapsula_resource" in low and not _visible_text(low):
         return Block("imperva", "challenge", retry_after=retry_after)
     for vendor, kind, needles in _SUBSTRING_RULES:
         if not any(needle in low for needle in needles):

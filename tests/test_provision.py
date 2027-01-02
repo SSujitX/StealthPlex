@@ -380,6 +380,52 @@ def test_server_trouble_is_tried_again() -> None:
         srv.stop()
 
 
+def test_cancelled_download_is_not_tried_again() -> None:
+    """Nobody waits any more, so the next attempts of a failed download are left out."""
+    srv = _ReleaseFixture()
+    asset, data, sha = _valid_brave_zip("1.101.68")
+    srv.add_release("1.101.68", asset, data, sha)
+    srv.start()
+    stop = threading.Event()
+    token = STOP.set(stop)
+
+    def pause(_seconds: float) -> None:
+        stop.set()
+
+    try:
+        srv.first_statuses = [503, 503]
+        with _temp_home(), mock.patch.object(provision.time, "sleep", pause):
+            try:
+                provision.install_brave(Messages(enabled=False), base_url=srv.base_url, timeout=5.0)
+            except FetchError as exc:
+                assert "cancelled" in str(exc), exc
+            else:
+                raise AssertionError("a cancelled download must stop")
+        assert srv.download_requests == 1, srv.download_requests
+    finally:
+        STOP.reset(token)
+        srv.stop()
+
+
+def test_running_copy_on_a_mac() -> None:
+    """The list of programs decides; without a list nothing is deleted."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "brave-1.0.0"
+        copy = provision._ManagedCopy(folder, folder / "Brave", "1.0.0", 0.0)
+        for code, output, running in (
+            (0, f"/sbin/init\n{folder}/Brave --type=gpu\n", True),
+            (0, f"{folder.resolve()}/Brave\n", True),
+            (0, f"/sbin/init\n{folder}.old/Brave\n", False),
+            (1, "", True),
+        ):
+            answer = subprocess.CompletedProcess([], code, output, "")
+            with (
+                mock.patch.object(provision.sys, "platform", "darwin"),
+                mock.patch.object(provision.subprocess, "run", return_value=answer),
+            ):
+                assert provision._is_copy_running(copy) is running, (code, output)
+
+
 def test_running_copy_is_noticed() -> None:
     """A browser that runs is found, also when its process hides which program it is."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1154,6 +1200,8 @@ def main() -> None:
     test_connection_cut_and_range_resume()
     test_stalled_download_times_out()
     test_server_trouble_is_tried_again()
+    test_cancelled_download_is_not_tried_again()
+    test_running_copy_on_a_mac()
     test_running_copy_is_noticed()
     test_two_processes_only_one_downloads()
     test_killed_process_releases_lock()
