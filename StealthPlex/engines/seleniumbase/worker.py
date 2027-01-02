@@ -8,7 +8,10 @@ import random
 import re
 import sys
 import time
+from collections.abc import Callable
 from contextlib import suppress
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 RESULT_PREFIX = "STEALTHPLEX_RESULT "
@@ -16,27 +19,10 @@ RESULT_PREFIX = "STEALTHPLEX_RESULT "
 _STARTED = time.monotonic()
 # An open Cloudflare check has both; a page that explains it hardly ever does.
 _CHALLENGE = ("_cf_chl_opt", "/cdn-cgi/challenge-platform/")
-# Checks of other companies; their scripts load the real page once they are satisfied.
-_OTHER_CHECKS = (
-    "awswafcookiedomainlist",
-    "captcha-delivery.com",
-    "_incapsula_resource",
-    "sec-if-cpt-container",
-    "/_sec/verify?provider=interstitial",
-    "<title>pardon our interruption",
-    "/ips.js",
-    "kpsdk",
-    "px-captcha",
-)
+# Checks of other companies load the real page by themselves once they are satisfied.
 _OTHER_CHECKS_TIME = 12.0
 # DataDome says with it that the address is banned: no browser has ever passed then.
-_BANNED_RE = re.compile(r"""['"]t['"]\s*:\s*['"]bv['"]""")
-# A page that holds one of these is a check, whatever its status is.
-_SURE_CHECKS = (
-    "sec-if-cpt-container",
-    "/_sec/verify?provider=interstitial",
-    "<title>pardon our interruption",
-)
+_BANNED_RE = re.compile(r"""['"]t['"]\s*:\s*['"]bv['"]""", re.IGNORECASE)
 # A site may have checks of two companies, one after the other.
 _MOST_CHECKS = 3
 # PerimeterX wants its button held down: how long, try by try.
@@ -49,9 +35,6 @@ _BUTTON_JS = (
     " box.scrollIntoView({block: 'center'}); const r = box.getBoundingClientRect();"
     " return r.height < 40 ? '' : JSON.stringify([r.x, r.y, r.width, r.height]); })()"
 )
-_HIDDEN_RE = re.compile(r"<(head|title|style|script|noscript)\b.*?</\1\s*>", re.DOTALL)
-_TAG_RE = re.compile(r"<[^>]*>")
-_SMALL_PAGE = 15_000
 _LOOK_AGAIN = 0.15
 _START_TRIES = 4
 _BRANDS_JS = "JSON.stringify(navigator.userAgentData || null)"
@@ -105,18 +88,26 @@ def _is_challenge(source: str) -> bool:
     return all(part in source for part in _CHALLENGE)
 
 
+def _load_detection() -> Callable[[Any], Any]:
+    """Load how StealthPlex recognises checks, without the rest of it: that would take time."""
+    package = ModuleType("StealthPlex")
+    package.__path__ = [str(Path(__file__).resolve().parents[2])]
+    sys.modules.setdefault("StealthPlex", package)
+    from StealthPlex.detect import detect_block
+
+    return detect_block
+
+
 def _is_other_check(sb: Any, source: str) -> bool:
-    """True while the page is a check of another company, not a page that names one."""
-    low = source[:200_000].lower()
-    if not any(part in low for part in _OTHER_CHECKS):
+    """True while a check is open that may pass by itself, or with a held button."""
+    page = SimpleNamespace(
+        status_code=int(sb.evaluate(_STATUS_JS) or 0), headers={}, engine="seleniumbase",
+        text=source, content=b"", url=str(sb.evaluate("document.URL")),
+    )
+    block = _load_detection()(page)
+    if block is None or block.next_step != "browser":
         return False
-    if "captcha-delivery.com" in low and _BANNED_RE.search(low):
-        return False
-    status = int(sb.evaluate(_STATUS_JS) or 0)
-    if status == 202 or status >= 400 or any(part in low for part in _SURE_CHECKS):
-        return True
-    # Normal pages carry such scripts too, but a check shows no text of its own.
-    return len(source) <= _SMALL_PAGE and not _TAG_RE.sub("", _HIDDEN_RE.sub("", low)).strip()
+    return block.vendor != "datadome" or not _BANNED_RE.search(source)
 
 
 def _hold_button(sb: Any, seconds: float) -> bool:

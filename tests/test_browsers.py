@@ -790,7 +790,10 @@ def test_seleniumbase_wait_for_page_ready_state() -> None:
 
 def test_browser_waits_for_checks_of_other_companies() -> None:
     """A check that runs by itself gets time; a normal page with the same script does not wait."""
-    check = "<html><script>gokuProps = {}; awsWafCookieDomainList = []</script></html>"
+    check = (
+        "<html><script>awsWafCookieDomainList = []</script><div id='challenge-container'></div>"
+        "<script>AwsWafIntegration.saveReferrer()</script></html>"
+    )
     shop = "<html><script src='/_Incapsula_Resource?x'></script>" + "text " * 5000 + "</html>"
 
     class _Page:
@@ -812,9 +815,12 @@ def test_browser_waits_for_checks_of_other_companies() -> None:
         for page in (shop, small, "<title>A</title><p>It loads /a/ips.js</p>"):
             normal = _Page(200, [page])
             assert wait_for_page(normal, end, True) == page and normal.looks == 1, page[:80]
+        article = "<h1>Akamai</h1><p>The page has an element sec-if-cpt-container.</p>"
+        assert wait_for_page(_Page(200, [article, "real"]), end, True) == article
         akamai = "<div id='sec-if-cpt-container'>Powered and protected by</div>"
-        bare = "<html><head><script src='/1/ips.js'></script></head><body></body></html>"
-        for page in (akamai, bare):
+        bare = "<html><script>KPSDK={}</script><script src='/1/ips.js'></script></html>"
+        frame = "<iframe src='/_Incapsula_Resource?a=1'>Incapsula incident ID: 12345</iframe>"
+        for page in (akamai, bare, frame):
             assert wait_for_page(_Page(200, [page, page, "real"]), end, True) == "real", page
         with mock.patch.object(seleniumbase_worker, "_OTHER_CHECKS_TIME", 0.1):
             began = time.monotonic()

@@ -542,6 +542,11 @@ def test_akamai_check_pages() -> None:
     for body in (check, wait):
         for status in (200, 428):
             _expect(_response(status=status, headers=html, body=body), "akamai", "challenge")
+    for body in (check.replace('"sec-if-cpt-container"', "'sec-if-cpt-container'"), wait):
+        filled = body + f"<script>{'x;' * 9000}</script>"
+        # A browser gives no headers, and there a check may have grown large.
+        for status, headers in ((428, html), (403, html), (200, {}), (403, {})):
+            _expect(_response(status=status, headers=headers, body=filled), "akamai", "challenge")
     article = "<h1>Akamai</h1><p>The page has an element sec-if-cpt-container.</p>"
     assert detect_block(_response(status=200, headers=html, body=article)) is None
 
@@ -577,6 +582,9 @@ def test_small_imperva_challenge() -> None:
     """Imperva sends its challenge as a tiny page with status 200."""
     body = '<html><iframe id="main-iframe" src="/_Incapsula_Resource?SWUDNSAI=31"></iframe></html>'
     _expect(_response(body=body, content_type="text/html"), "imperva", "challenge")
+    refused = body.replace("?SWUDNSAI=31", "?CWUDNSAI=23&amp;edet=15&amp;cinfo=0")
+    for status in (200, 403):
+        _expect(_response(status=status, body=refused), "imperva", "denied")
 
 
 def test_imperva_interruption_page() -> None:
