@@ -293,13 +293,14 @@ class Router:
     ) -> Flow[Response | None]:
         """Pass the check in a browser, then repeat the request over fast HTTP with that pass."""
         readable = job.method in ("GET", "HEAD")
-        usable = next((e for e in fast if e not in trail.errors), None)
-        if not usable and not readable:
-            trail.errors[engine_id] = f"a browser cannot send {job.method}; add an HTTP engine"
-            return None
         page: Response | None = None
         gate = self._session.gate(job.url, job.proxy)
         while True:
+            # An engine may fail on the way, then the next one takes over.
+            usable = next((e for e in fast if e not in trail.errors), None)
+            if not usable and not readable:
+                trail.errors[engine_id] = f"a browser cannot send {job.method}; add an HTTP engine"
+                return None
             yield Take(gate)
             try:
                 earned = self._session.pass_for(job.url, job.proxy)
@@ -317,14 +318,17 @@ class Router:
                 return response
         if page is None or page.blocked:
             return page
-        if usable:
+        response = None
+        for usable in [e for e in fast if e not in trail.errors]:
             response = yield from self._send(usable, job, trail)
-            if response and not response.blocked:
-                return response
-            if response and not self._is_final(job, response):
-                self._session.mark_browser_only(job.url, job.proxy)
-            if not readable:
-                return response
+            if response is not None:
+                break
+        if response and not response.blocked:
+            return response
+        if response and not self._is_final(job, response):
+            self._session.mark_browser_only(job.url, job.proxy)
+        if not readable:
+            return response
         return replace(page, attempts=tuple(trail.attempts))
 
     def _open_page(

@@ -42,21 +42,22 @@ def redact(text: str, proxy: str | None) -> str:
     """Remove the proxy user name and password from an error text."""
     if not proxy:
         return text
-    # urlsplit would end the address at a "#" or "?" inside the password. An "@" may stand in
-    # the password or behind the address, so both readings are taken out.
+    # urlsplit would end the address at a "#", "?" or "/" inside the password. An "@" may stand
+    # in the password or behind the address, so the login may end at any of them.
     address = proxy.rpartition("://")[2]
-    logins = {part.rpartition("@")[0] for part in (address, address.partition("/")[0])}
+    logins = [address[: found.start()] for found in re.finditer("@", address)]
+    whole = {part.rpartition("@")[0] for part in (address, address.partition("/")[0])}
     secrets: list[tuple[str, bool]] = []
-    for login in sorted(logins - {""}, key=len, reverse=True):
+    for login in reversed(logins):
         user, _, password = login.partition(":")
-        secrets += [(password, False), (user, True)]
-    for secret, is_name in secrets:
+        secrets += [(password, login not in whole), (user, True)]
+    for secret, in_words in secrets:
         plain = unquote(secret)
         forms = {secret, plain, quote(plain, safe=""), quote(plain)} - {""}
         for form in sorted(forms, key=len, reverse=True):
             pattern = re.escape(form)
-            if is_name and len(plain) <= 3:
-                # So short a name would also hit parts of normal words.
+            if in_words and len(plain) <= 3:
+                # So short a text would also hit parts of normal words.
                 pattern = rf"(?<![a-z0-9]){pattern}(?![a-z0-9])"
             text = re.sub(pattern, "***", text, flags=re.IGNORECASE)
     return text
