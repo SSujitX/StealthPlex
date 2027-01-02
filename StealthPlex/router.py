@@ -19,6 +19,7 @@ from StealthPlex.fallback import resolve_fallback_chain
 from StealthPlex.headers import natural_headers
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import classify_error, followed_redirect, redact
+from StealthPlex.passbook import Passbook
 from StealthPlex.response import Response
 from StealthPlex.session import EXIT_COOKIES, Pass, Session
 from StealthPlex.steps import Flow, Pause, Send, Take, Work
@@ -64,14 +65,16 @@ class Router:
         proxy: str | None = None,
         headless: bool | None = None,
         browser_timeout: float = 90.0,
+        remember: bool = True,
     ) -> None:
         """Init client; browser_timeout is what all browsers of one request share."""
-        self._session = Session()
+        self._session = Session(Passbook() if remember else None)
         self._fallback_explicit = fallback
         self._proxy = proxy
         self._headless = headless
         self._browser_timeout = browser_timeout
         self._engines: dict[EngineId, Engine] = {}
+        self._chains: dict[bool | None, tuple[EngineId, ...]] = {}
 
     def _flow(self, method: str, url: str, kwargs: dict[str, Any]) -> Flow[Response]:
         """Go through the engines until the page is there or nothing can help."""
@@ -154,13 +157,15 @@ class Router:
         return _Job(method.upper(), url, proxy, cookies, options, browser_options)
 
     def _chain(self, headless: bool | None) -> tuple[EngineId, ...]:
-        """Return the installed engines in the order to try them."""
-        return resolve_fallback_chain(
-            use_default=self._fallback_explicit is None,
-            explicit=self._fallback_explicit,
-            installed=installed_engine_ids(),
-            headless=headless,
-        )
+        """Return the installed engines in the order to try them; looked up only once."""
+        if headless not in self._chains:
+            self._chains[headless] = resolve_fallback_chain(
+                use_default=self._fallback_explicit is None,
+                explicit=self._fallback_explicit,
+                installed=installed_engine_ids(),
+                headless=headless,
+            )
+        return self._chains[headless]
 
     def _engine(self, engine_id: EngineId) -> Engine:
         """Return the engine, kept between requests so connections stay open."""

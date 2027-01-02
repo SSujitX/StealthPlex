@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json as json_module
-import os
 import re
 import sys
 from importlib import metadata as _metadata
@@ -14,6 +13,7 @@ from typing import Any
 from StealthPlex.browsers import with_params
 from StealthPlex.cookies import browser_cookies, cookie_matches, cookies_from_browser
 from StealthPlex.exceptions import EngineUnavailable, FetchError
+from StealthPlex.home import stealthplex_home
 from StealthPlex.identity import Cookie, Identity
 from StealthPlex.network import redact
 from StealthPlex.processes import STOP_TIME, run_worker
@@ -23,14 +23,6 @@ from StealthPlex.types import EngineId, EngineKind
 MIN_CAMOUCAT_VERSION: tuple[int, int] = (0, 5)
 MARKER_FILENAME = ".stealthplex_camoucat.json"
 _WORKER_SCRIPT = Path(__file__).with_name("worker.py")
-
-
-def stealthplex_home() -> Path:
-    """Return StealthPlex state directory, honoring STEALTHPLEX_HOME."""
-    override = os.environ.get("STEALTHPLEX_HOME", "").strip()
-    if override:
-        return Path(override).expanduser().absolute()
-    return Path.home() / ".stealthplex"
 
 
 def managed_camoucat_dir() -> Path:

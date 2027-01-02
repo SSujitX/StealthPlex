@@ -55,6 +55,7 @@ def Fetch(
     proxy: str | None = None,
     headless: bool | None = None,
     browser_timeout: float = 90.0,
+    remember: bool = True,
 ) -> FallbackClient: ...
 
 
@@ -65,6 +66,7 @@ def Fetch(
     proxy: str | None = None,
     headless: bool | None = None,
     browser_timeout: float = 90.0,
+    remember: bool = True,
 ) -> Any:
     """Create a stealth fetch handle.
 
@@ -82,7 +84,8 @@ def Fetch(
         raise FetchConfigError("call Fetch() for the default fallback or pass fallback=[...]")
     if engine is None:
         return FallbackClient(
-            fallback=fallback, proxy=proxy, headless=headless, browser_timeout=browser_timeout
+            fallback=fallback, proxy=proxy, headless=headless, browser_timeout=browser_timeout,
+            remember=remember,
         )
     if proxy is not None or headless is not None:
         raise FetchConfigError("with engine=, pass proxy and headless to the engine's own calls")
@@ -105,8 +108,10 @@ def AsyncFetch(
     proxy: str | None = None,
     headless: bool | None = None,
     browser_timeout: float = 90.0,
+    remember: bool = True,
 ) -> AsyncFallbackClient:
     """Create the async twin of ``Fetch()``: ``page = await AsyncFetch().get(url)``."""
     return AsyncFallbackClient(
-        fallback=fallback, proxy=proxy, headless=headless, browser_timeout=browser_timeout
+        fallback=fallback, proxy=proxy, headless=headless, browser_timeout=browser_timeout,
+        remember=remember,
     )

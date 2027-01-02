@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from StealthPlex.cookies import cookie_matches, domain_matches, host_of, site_of
 from StealthPlex.identity import Cookie, Identity
+from StealthPlex.passbook import Passbook
 
 PASS_COOKIES = frozenset(
     {"cf_clearance", "datadome", "_abck", "reese84", "_px3", "aws-waf-token", "kp_uidz"}
@@ -42,7 +43,10 @@ class Pass:
 class Session:
     """Cookies, earned passes and browser-only hosts of one client; thread safe."""
 
-    def __init__(self) -> None:
+    def __init__(self, passbook: Passbook | None = None) -> None:
+        """Start empty; a passbook keeps the passes for the next start of the program."""
+        self._passbook = passbook
+        self._looked_up: set[tuple[str, str | None]] = set()
         self._lock = threading.RLock()
         self._cookies: dict[_Key, Cookie] = {}
         self._passes: list[Pass] = []
@@ -99,6 +103,9 @@ class Session:
     ) -> None:
         """Save who passed the check of url and its cookies, also where a redirect landed."""
         landed, cookies, today = landed or url, tuple(cookies), time.time()
+        if self._passbook:
+            proof = [c for c in cookies if c.name.lower() in PASS_COOKIES]
+            self._passbook.save(site_of(url), proxy, identity, engine, proof)
         with self._lock:
             self.store(cookies, proxy, identity)
             scopes = {
@@ -119,12 +126,33 @@ class Session:
 
     def pass_for(self, url: str, proxy: str | None) -> Pass | None:
         """Return the pass made for the smallest part of the site that holds url, if any."""
+        self._look_up(url, proxy)
         with self._lock:
             found = [p for p in self._passes if p.covers(url, proxy)]
         return max(found, key=lambda p: (len(p.domain), p.host_only, p.earned), default=None)
 
+    def _look_up(self, url: str, proxy: str | None) -> None:
+        """Take over the pass of an earlier run, once for every site."""
+        place = (site_of(url), proxy)
+        if self._passbook is None or place in self._looked_up:
+            return
+        with self._lock:
+            if place in self._looked_up:
+                return
+            self._looked_up.add(place)
+            if saved := self._passbook.load(*place):
+                self.store(saved.cookies, proxy, saved.identity)
+                scopes = {(cookie.domain, cookie.host_only) for cookie in saved.cookies}
+                self._passes += [
+                    Pass(domain, only, proxy, saved.identity, saved.engine)
+                    for domain, only in scopes
+                ]
+
     def drop_pass(self, refused: Pass, *urls: str) -> None:
         """Forget a pass the site refused, with its cookies; newer and other ones stay."""
+        if self._passbook:
+            for site in {site_of(url) for url in urls}:
+                self._passbook.drop(site, refused.proxy)
         with self._lock:
             if refused not in self._passes:
                 return

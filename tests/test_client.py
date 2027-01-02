@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -668,7 +672,7 @@ def test_browsers_for_two_sites_run_side_by_side() -> None:
             Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), seleniumbase=browser),
             mock.patch.object(router, "BROWSER_SLOTS", threading.BoundedSemaphore(allowed)),
         ):
-            fetch = Fetch()
+            fetch = Fetch(remember=False)
             threads = [
                 threading.Thread(target=fetch.get, args=(f"https://{name}.test/",))
                 for name in ("one", "two", "three", "one")
@@ -703,6 +707,43 @@ def test_cancelled_task_ends_its_browser() -> None:
     browser = FakeBrowser("seleniumbase", stuck)
     with Engines(curl_cffi=FakeHttp("curl_cffi", needs_pass), seleniumbase=browser):
         asyncio.run(main())
+
+
+def test_pass_survives_a_restart() -> None:
+    """A new client uses the pass of an earlier run, and forgets it when the site refuses it."""
+    book = Path(os.environ["STEALTHPLEX_HOME"]) / "passes.json"
+    proxy = "http://user:Secret9@proxy.test:80"
+
+    def start(site: Callable[..., Response] = needs_pass, **settings: Any) -> tuple[int, str]:
+        """Answer how many browsers a fresh client needed, and what it got."""
+        browser = FakeBrowser("seleniumbase", passes)
+        with Engines(curl_cffi=FakeHttp("curl_cffi", site), seleniumbase=browser):
+            text = Fetch(**settings).get(SITE).text
+        return len(browser.calls), text
+
+    assert start(remember=False) == (1, "real GET") and not book.exists()
+    assert start() == (1, "real GET") and start() == (0, "real GET")
+    assert start(proxy=proxy) == (1, "real GET"), "a pass counts only for its address"
+    assert start(proxy=proxy) == (0, "real GET")
+    text = book.read_text(encoding="utf-8")
+    assert "Secret9" not in text and "proxy.test" not in text and "PASS" in text
+    if os.name != "nt":
+        assert book.stat().st_mode & 0o077 == 0, "only this user may read it"
+
+    def refuse(method: str, url: str, options: dict[str, Any]) -> Response:
+        return needs_pass(method, url, {"cookie_list": ()})
+
+    with Engines(curl_cffi=FakeHttp("curl_cffi", refuse)):
+        assert Fetch().get(SITE).blocked
+    assert start()[0] == 1, "a refused pass is gone"
+    saved = json.loads(book.read_text(encoding="utf-8"))
+    for entry in saved["passes"].values():
+        entry["until"] = time.time() - 1
+    book.write_text(json.dumps(saved), encoding="utf-8")
+    assert start()[0] == 1, "an old pass is not used"
+    for broken in ("", "[]", '{"salt": "x", "passes": {"example.com": {"until": 9e9}}}'):
+        book.write_text(broken, encoding="utf-8")
+        assert start() == (1, "real GET"), broken
 
 
 def test_saved_cookies() -> None:
@@ -852,7 +893,7 @@ def free_port() -> int:
 
 def check_form_and_pass(engine: str, one: str, two: str) -> None:
     """A form is sent once, and a redirect never carries the pass of another identity."""
-    fetch = Fetch(fallback=[engine])
+    fetch = Fetch(fallback=[engine], remember=False)
     Site.forms.clear()
     try:
         fetch.post(f"{one}/order", data="charge=100")
@@ -912,7 +953,7 @@ def test_real_http_engines() -> None:
                 print(f"  skipped {engine}: not installed")
                 continue
             Site.seen.clear()
-            fetch = Fetch(fallback=[engine])
+            fetch = Fetch(fallback=[engine], remember=False)
             first = fetch.get(f"{one}/login", cookies={"only": "here"})
             assert first.url.startswith(two) and first.headers, (engine, first.url, first.headers)
             assert Site.seen[-1][2] == "", f"{engine} leaked {Site.seen[-1]}"
@@ -992,7 +1033,11 @@ def main() -> None:
     for kind in [kinds[name] for name in sys.argv[1:]] or kinds.values():
         globals()["Fetch"] = kind
         for name, check in checks:
-            check()
+            with (
+                tempfile.TemporaryDirectory() as home,
+                mock.patch.dict(os.environ, {"STEALTHPLEX_HOME": home}),
+            ):
+                check()
             print(f"ok {kind.__name__} {name}")
     print("Client checks passed.")
 

@@ -42,6 +42,7 @@ def Fetch(
     proxy: str | None = None,
     headless: bool | None = None,
     browser_timeout: float = 90.0,
+    remember: bool = True,
 ) -> FallbackClient:
     """Create a stealth fetch handle.
 
@@ -59,6 +60,7 @@ def AsyncFetch(
     proxy: str | None = None,
     headless: bool | None = None,
     browser_timeout: float = 90.0,
+    remember: bool = True,
 ) -> AsyncFallbackClient:
     """Create the async twin of ``Fetch()``: ``page = await AsyncFetch().get(url)``."""
     ...
